@@ -9,6 +9,7 @@ import {
   GripVertical,
   MoreHorizontal,
   MoveVertical,
+  PanelLeftClose,
   Pencil,
   Plus,
   Trash2,
@@ -33,6 +34,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { useNotepadStore } from '@/lib/notepad/store'
+import { usePrefsStore } from '@/lib/prefs'
 import { useArrange } from '@/hooks/use-arrange'
 import { NameDialog } from './name-dialog'
 
@@ -45,6 +47,7 @@ export function Sidebar({ onOpenChapter }: SidebarProps) {
   const chapters = useNotepadStore((s) => s.chapters)
   const notes = useNotepadStore((s) => s.notes)
   const selectedChapterId = useNotepadStore((s) => s.selectedChapterId)
+  const setSubjectsCollapsed = usePrefsStore((s) => s.setSubjectsCollapsed)
   const {
     addSubject,
     renameSubject,
@@ -120,16 +123,30 @@ export function Sidebar({ onOpenChapter }: SidebarProps) {
             <Check className="h-4 w-4" /> Done
           </Button>
         ) : (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            title="New subject"
-            onClick={() => setSubjectDialog({ mode: 'create' })}
-          >
-            <Plus className="h-4 w-4" />
-            <span className="sr-only">New subject</span>
-          </Button>
+          <div className="flex items-center gap-0.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7"
+              title="New subject"
+              onClick={() => setSubjectDialog({ mode: 'create' })}
+            >
+              <Plus className="h-4 w-4" />
+              <span className="sr-only">New subject</span>
+            </Button>
+            {/* desktop only — phones navigate pane-by-pane instead */}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="hidden h-7 w-7 lg:inline-flex"
+              title="Hide the subjects pane"
+              data-testid="subjects-collapse"
+              onClick={() => setSubjectsCollapsed(true)}
+            >
+              <PanelLeftClose className="h-4 w-4" />
+              <span className="sr-only">Hide the subjects pane</span>
+            </Button>
+          </div>
         )}
       </div>
       {arranging && (

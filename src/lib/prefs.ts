@@ -99,6 +99,12 @@ interface PrefsState {
   /** V10.5 — the desktop navigation rail (Home / Notes / To revise) is
    *  collapsed to its show-handle (per-device UI pref, not user data) */
   navRailCollapsed: boolean
+  /** V10.8 — desktop only: the Subjects / Notes-list panes folded away to a
+   *  slim show-handle (per-device UI prefs; phones ignore them) */
+  subjectsCollapsed: boolean
+  notesCollapsed: boolean
+  setSubjectsCollapsed: (value: boolean) => void
+  setNotesCollapsed: (value: boolean) => void
   setFont: (font: FontId) => void
   setNoteSize: (size: NoteSizeId) => void
   setTabMode: (mode: TabMode) => void
@@ -215,6 +221,8 @@ export const usePrefsStore = create<PrefsState>()(
       homeBatch: 10,
       animations: 'auto',
       navRailCollapsed: false,
+      subjectsCollapsed: false,
+      notesCollapsed: false,
       setFont: (font) => set({ font }),
       setNoteSize: (noteSize) => set({ noteSize }),
       setTabMode: (tabMode) => set({ tabMode }),
@@ -225,6 +233,8 @@ export const usePrefsStore = create<PrefsState>()(
       setHomeBatch: (homeBatch) => set({ homeBatch }),
       setAnimations: (animations) => set({ animations }),
       setNavRailCollapsed: (navRailCollapsed) => set({ navRailCollapsed }),
+      setSubjectsCollapsed: (subjectsCollapsed) => set({ subjectsCollapsed }),
+      setNotesCollapsed: (notesCollapsed) => set({ notesCollapsed }),
       resetPrefs: () =>
         set({
           font: 'default',
@@ -237,6 +247,8 @@ export const usePrefsStore = create<PrefsState>()(
           homeBatch: 10,
           animations: 'auto',
           navRailCollapsed: false,
+          subjectsCollapsed: false,
+          notesCollapsed: false,
         }),
     }),
     {

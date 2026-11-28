@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Check,
   ChevronLeft,
+  PanelLeftClose,
   ClipboardList,
   Code2,
   Copy,
@@ -61,6 +62,7 @@ import {
   type ExcerptSegment,
 } from '@/lib/notepad/constants'
 import { chapterDeck, chapterQuizList, sortNotes, useNotepadStore } from '@/lib/notepad/store'
+import { usePrefsStore } from '@/lib/prefs'
 import { useArrange } from '@/hooks/use-arrange'
 import type { Flashcard, Note, Quiz } from '@/lib/notepad/types'
 import { NameDialog } from './name-dialog'
@@ -159,6 +161,7 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
   const notes = useNotepadStore((s) => s.notes)
   const flashcards = useNotepadStore((s) => s.flashcards)
   const quizzes = useNotepadStore((s) => s.quizzes)
+  const setNotesCollapsed = usePrefsStore((s) => s.setNotesCollapsed)
   const selectedChapterId = useNotepadStore((s) => s.selectedChapterId)
   const selectedNoteId = useNotepadStore((s) => s.selectedNoteId)
   const selectedCardId = useNotepadStore((s) => s.selectedCardId)
@@ -336,6 +339,20 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
                 )}
               </div>
             )
+          )}
+          {/* desktop only — hide the whole notes-list pane */}
+          {!arranging && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="hidden h-8 w-8 lg:inline-flex"
+              title="Hide the notes pane"
+              data-testid="notes-collapse"
+              onClick={() => setNotesCollapsed(true)}
+            >
+              <PanelLeftClose className="h-4 w-4" />
+              <span className="sr-only">Hide the notes pane</span>
+            </Button>
           )}
         </div>
 

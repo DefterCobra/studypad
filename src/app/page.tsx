@@ -55,6 +55,7 @@ import type { EditorFocusMode, MobileView, NotepadBackup } from '@/lib/notepad/t
 import { useToast } from '@/hooks/use-toast'
 import { useChromeVisibility } from '@/hooks/use-chrome-visibility'
 import { Sidebar } from '@/components/notepad/sidebar'
+import { PaneHandle } from '@/components/notepad/pane-handle'
 import { NotesPane } from '@/components/notepad/notes-pane'
 import { MultiEditorPane } from '@/components/notepad/multi-editor-pane'
 import { NoteTabs } from '@/components/notepad/note-tabs'
@@ -300,6 +301,10 @@ function NotepadWorkspace({
   // the desktop rail floats on the page background at left-centre everywhere.
   // On phones the Subjects pane is only visible on the 'tree' view.
   const navRailCollapsed = usePrefsStore((s) => s.navRailCollapsed)
+  const subjectsCollapsed = usePrefsStore((s) => s.subjectsCollapsed)
+  const notesCollapsed = usePrefsStore((s) => s.notesCollapsed)
+  const setSubjectsCollapsed = usePrefsStore((s) => s.setSubjectsCollapsed)
+  const setNotesCollapsed = usePrefsStore((s) => s.setNotesCollapsed)
   const floatNavMobile = screen === 'workspace' && !(sideLeft && sideRight) && mobileView === 'tree' && !focusActive
   useEffect(() => {
     if (sideBySide && (!sideLeft || !sideRight)) setSideBySide(null)
@@ -739,7 +744,7 @@ function NotepadWorkspace({
             focusActive
               ? 'hidden'
               : cn(
-                  'lg:block',
+                  subjectsCollapsed ? 'lg:hidden' : 'lg:block',
                   mobileView === 'tree'
                     ? animsOn
                       ? 'block anim-view-enter'
@@ -751,6 +756,14 @@ function NotepadWorkspace({
         >
           <Sidebar onOpenChapter={() => setMobileView('notes')} />
         </aside>
+        {/* desktop: the slim show-handle left behind by a collapsed pane */}
+        {!focusActive && subjectsCollapsed && (
+          <PaneHandle
+            label="Show the subjects pane"
+            testid="subjects-expand"
+            onClick={() => setSubjectsCollapsed(false)}
+          />
+        )}
 
         <section
           className={cn(
@@ -758,7 +771,7 @@ function NotepadWorkspace({
             focusActive
               ? 'hidden'
               : cn(
-                  'lg:block',
+                  notesCollapsed ? 'lg:hidden' : 'lg:block',
                   mobileView === 'notes'
                     ? animsOn
                       ? 'block anim-view-enter'
@@ -774,6 +787,13 @@ function NotepadWorkspace({
             onImportMd={() => setMdImportOpen(true)}
           />
         </section>
+        {!focusActive && notesCollapsed && (
+          <PaneHandle
+            label="Show the notes pane"
+            testid="notes-expand"
+            onClick={() => setNotesCollapsed(false)}
+          />
+        )}
 
         <section
           className={cn(
