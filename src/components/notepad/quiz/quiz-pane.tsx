@@ -82,6 +82,7 @@ import {
 } from '@/lib/notepad/fun'
 import { useToast } from '@/hooks/use-toast'
 import { BlockEditor, type BlockEditorHandle } from '../block-editor'
+import { useMakerDialogs } from '../maker-dialogs'
 import { CardFace } from '../flashcards/card-face'
 import { Whiteboard } from '../whiteboard'
 import { LARGE_IMAGE_BYTES, formatBytes, processImageFile } from '@/lib/notepad/image'
@@ -301,6 +302,8 @@ function CreateWorkspace({ quiz }: { quiz: Quiz }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [whiteboardOpen, setWhiteboardOpen] = useState(false)
   const [keywordDraft, setKeywordDraft] = useState('')
+  // V10.11 — Formula / Table maker for the question prompt
+  const makers = useMakerDialogs()
 
   if (!question) {
     return (
@@ -496,6 +499,8 @@ function CreateWorkspace({ quiz }: { quiz: Quiz }) {
             content={question.prompt}
             onChange={(md) => patch({ prompt: md })}
             onImageAction={handleImageAction}
+            onFormulaMaker={() => makers.openFormula(promptRef.current)}
+            onTableMaker={() => makers.openTable(promptRef.current)}
           />
         </section>
 
@@ -525,6 +530,9 @@ function CreateWorkspace({ quiz }: { quiz: Quiz }) {
           labels. Questions render fully when you attempt the quiz.
         </p>
       </div>
+
+      {/* Formula maker + Table maker — full-screen builders for the question */}
+      {makers.dialogs}
 
       {/* Whiteboard — draw & insert into the question */}
       <Whiteboard

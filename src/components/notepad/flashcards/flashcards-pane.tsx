@@ -42,6 +42,7 @@ import { useNotepadStore, useSelectedCard, chapterDeck } from '@/lib/notepad/sto
 import type { EditorFocusMode } from '@/lib/notepad/types'
 import { useToast } from '@/hooks/use-toast'
 import { BlockEditor, type BlockEditorHandle } from '../block-editor'
+import { useMakerDialogs } from '../maker-dialogs'
 import { CardFace } from './card-face'
 import { Whiteboard } from '../whiteboard'
 import { LARGE_IMAGE_BYTES, formatBytes, processImageFile } from '@/lib/notepad/image'
@@ -227,6 +228,8 @@ function MakeWorkspace() {
   const imageInputRef = useRef<HTMLInputElement>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [whiteboardOpen, setWhiteboardOpen] = useState(false)
+  // V10.11 — Formula / Table maker, shared by both faces of the card
+  const makers = useMakerDialogs()
 
   const activeHandle = () =>
     activeSideRef.current === 'back' ? backRef.current : frontRef.current
@@ -371,6 +374,8 @@ function MakeWorkspace() {
             content={card.front}
             onChange={(md) => updateCard(card.id, { front: md })}
             onImageAction={handleImageAction}
+            onFormulaMaker={() => makers.openFormula(frontRef.current)}
+            onTableMaker={() => makers.openTable(frontRef.current)}
           />
         </section>
 
@@ -388,6 +393,8 @@ function MakeWorkspace() {
             content={card.back}
             onChange={(md) => updateCard(card.id, { back: md })}
             onImageAction={handleImageAction}
+            onFormulaMaker={() => makers.openFormula(backRef.current)}
+            onTableMaker={() => makers.openTable(backRef.current)}
           />
         </section>
 
@@ -396,6 +403,9 @@ function MakeWorkspace() {
           labels. Everything renders when you study in View mode.
         </p>
       </div>
+
+      {/* Formula maker + Table maker — full-screen builders for either face */}
+      {makers.dialogs}
 
       {/* Whiteboard — draw & insert into the active side */}
       <Whiteboard
