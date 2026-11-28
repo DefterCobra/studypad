@@ -108,6 +108,10 @@ interface PrefsState {
    *  the classic always-visible panes (default) */
   autoHidePanes: boolean
   setAutoHidePanes: (value: boolean) => void
+  /** V10.10 — notes untouched for 7+ days also appear in To revise
+   *  (Settings → Home screen). On by default; off = flagged notes only */
+  reviseOldNotes: boolean
+  setReviseOldNotes: (value: boolean) => void
   setSubjectsCollapsed: (value: boolean) => void
   setNotesCollapsed: (value: boolean) => void
   setFont: (font: FontId) => void
@@ -229,6 +233,7 @@ export const usePrefsStore = create<PrefsState>()(
       subjectsCollapsed: false,
       notesCollapsed: false,
       autoHidePanes: false,
+      reviseOldNotes: true,
       setFont: (font) => set({ font }),
       setNoteSize: (noteSize) => set({ noteSize }),
       setTabMode: (tabMode) => set({ tabMode }),
@@ -242,6 +247,7 @@ export const usePrefsStore = create<PrefsState>()(
       setSubjectsCollapsed: (subjectsCollapsed) => set({ subjectsCollapsed }),
       setNotesCollapsed: (notesCollapsed) => set({ notesCollapsed }),
       setAutoHidePanes: (autoHidePanes) => set({ autoHidePanes }),
+      setReviseOldNotes: (reviseOldNotes) => set({ reviseOldNotes }),
       resetPrefs: () =>
         set({
           font: 'default',
@@ -257,6 +263,7 @@ export const usePrefsStore = create<PrefsState>()(
           subjectsCollapsed: false,
           notesCollapsed: false,
           autoHidePanes: false,
+          reviseOldNotes: true,
         }),
     }),
     {

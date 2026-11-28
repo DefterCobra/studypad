@@ -107,6 +107,8 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const perfMode = usePrefsStore((s) => s.perfMode)
   const homeShowAllNotes = usePrefsStore((s) => s.homeShowAllNotes)
   const autoHidePanes = usePrefsStore((s) => s.autoHidePanes)
+  const reviseOldNotes = usePrefsStore((s) => s.reviseOldNotes)
+  const setReviseOldNotes = usePrefsStore((s) => s.setReviseOldNotes)
   const setAutoHidePanes = usePrefsStore((s) => s.setAutoHidePanes)
   const homeBatch = usePrefsStore((s) => s.homeBatch)
   const animations = usePrefsStore((s) => s.animations)
@@ -655,6 +657,51 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                 aria-checked={selected}
                 onClick={() => setHomeShowAllNotes(opt.value)}
                 data-testid={`home-show-all-notes-${opt.value ? 'yes' : 'no'}`}
+                className={cn(
+                  'rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
+                  selected
+                    ? 'bg-background shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {opt.label}
+                <span className="mt-0.5 block text-[10px] font-normal text-muted-foreground/80">
+                  {opt.hint}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </section>
+
+      <section data-testid="revise-old-notes-control">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Add older notes to To revise
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground/80">
+          Yes lists every note you haven&apos;t edited for 7+ days in the To revise screen,
+          after the ones you flagged; No keeps it to flagged notes only.
+        </p>
+        <div
+          className="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
+          role="radiogroup"
+          aria-label="Add older notes to To revise"
+        >
+          {(
+            [
+              { value: true, label: 'Yes', hint: 'Flagged + 7+ days old' },
+              { value: false, label: 'No', hint: 'Flagged notes only' },
+            ] as { value: boolean; label: string; hint: string }[]
+          ).map((opt) => {
+            const selected = reviseOldNotes === opt.value
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setReviseOldNotes(opt.value)}
+                data-testid={`revise-old-notes-${opt.value ? 'yes' : 'no'}`}
                 className={cn(
                   'rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
                   selected

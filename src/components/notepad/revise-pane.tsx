@@ -10,12 +10,14 @@
  * from the pad (deleted elsewhere) are ignored automatically — the list
  * is derived, nothing is stored except the flag on each note itself.
  */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowRight, Flag, FlagOff, NotebookPen, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useNotepadStore } from '@/lib/notepad/store'
-import { makeExcerpt } from '@/lib/notepad/constants'
+import { makeExcerpt, REVISE_STALE_DAYS } from '@/lib/notepad/constants'
+import { usePrefsStore } from '@/lib/prefs'
+import { cn } from '@/lib/utils'
 
 interface RevisePaneProps {
   /** open the note back in the editor (caller handles the view swap) */
@@ -41,13 +43,26 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
   const subjects = useNotepadStore((s) => s.subjects)
   const toggleRevise = useNotepadStore((s) => s.toggleRevise)
 
-  const flagged = useMemo(
-    () =>
-      notes
-        .filter((n) => n.revise)
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-    [notes],
-  )
+  const reviseOldNotes = usePrefsStore((s) => s.reviseOldNotes)
+  // "older than N days" only changes at day boundaries, so one reading per
+  // visit is plenty
+  const [now] = useState(() => Date.now())
+
+  // flagged notes first (newest edit first), then — when the setting is on —
+  // notes not edited for REVISE_STALE_DAYS+ days, most neglected first
+  const items = useMemo(() => {
+    const flagged = notes
+      .filter((n) => n.revise)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((note) => ({ note, stale: false }))
+    if (!reviseOldNotes) return flagged
+    const cutoff = now - REVISE_STALE_DAYS * 24 * 60 * 60 * 1000
+    const old = notes
+      .filter((n) => !n.revise && n.updatedAt < cutoff)
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .map((note) => ({ note, stale: true }))
+    return [...flagged, ...old]
+  }, [notes, reviseOldNotes, now])
 
   const chapterById = useMemo(() => new Map(chapters.map((c) => [c.id, c])), [chapters])
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects])
@@ -72,26 +87,28 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
             className="px-2 text-xs tabular-nums"
             data-testid="revise-count"
           >
-            {flagged.length}
+            {items.length}
           </Badge>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
           Notes you flagged for another read — flag them from any note&apos;s ⋯ menu in the notes
           list.
+          {reviseOldNotes && ` Notes not edited for ${REVISE_STALE_DAYS}+ days are added automatically.`}
         </p>
 
-        {flagged.length === 0 ? (
+        {items.length === 0 ? (
           <div className="mt-6 flex flex-col items-center gap-3 rounded-2xl border border-dashed bg-card/50 px-6 py-12 text-center">
             <Flag className="h-9 w-9 text-muted-foreground/40" aria-hidden />
             <p className="text-sm font-medium">Nothing to revise yet</p>
             <p className="max-w-sm text-xs text-muted-foreground">
               Open a chapter&apos;s notes list, tap the ⋯ button on a note and choose
               &ldquo;Mark to revise&rdquo; — it will wait for you here.
+              {reviseOldNotes && ` Notes you haven't edited for ${REVISE_STALE_DAYS}+ days will show up too.`}
             </p>
           </div>
         ) : (
           <ul className="mt-5 space-y-2">
-            {flagged.map((note) => {
+            {items.map(({ note, stale }) => {
               const chapter = chapterById.get(note.chapterId)
               const subject = chapter ? subjectById.get(chapter.subjectId) : undefined
               return (
@@ -101,7 +118,10 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
                     data-testid={`revise-open-${note.id}`}
                     aria-label={`Open ${note.title || 'Untitled note'}`}
                     onClick={() => onOpenNote(note.id)}
-                    className="flex w-full items-start gap-3 rounded-xl border bg-card p-3.5 pr-11 text-left transition-colors hover:border-rose-500/60 hover:bg-muted/40"
+                    className={cn(
+                      'flex w-full items-start gap-3 rounded-xl border bg-card p-3.5 text-left transition-colors hover:border-rose-500/60 hover:bg-muted/40',
+                      !stale && 'pr-11',
+                    )}
                   >
                     <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
                       <NotebookPen className="h-4 w-4" aria-hidden />
@@ -124,6 +144,14 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
                         <span className="truncate">
                           {[chapter?.name, timeAgo(note.updatedAt)].filter(Boolean).join(' · ')}
                         </span>
+                        {stale && (
+                          <span
+                            className="shrink-0 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                            data-testid={`revise-stale-${note.id}`}
+                          >
+                            {REVISE_STALE_DAYS}+ days
+                          </span>
+                        )}
                       </span>
                     </span>
                     <ArrowRight
@@ -131,17 +159,19 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
                       aria-hidden
                     />
                   </button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="absolute right-1.5 top-1.5 h-8 w-8 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
-                    aria-label={`Remove ${note.title || 'Untitled note'} from To revise`}
-                    title="Remove from To revise"
-                    data-testid={`revise-unflag-${note.id}`}
-                    onClick={() => toggleRevise(note.id)}
-                  >
-                    <FlagOff className="h-4 w-4" />
-                  </Button>
+                  {!stale && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="absolute right-1.5 top-1.5 h-8 w-8 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
+                      aria-label={`Remove ${note.title || 'Untitled note'} from To revise`}
+                      title="Remove from To revise"
+                      data-testid={`revise-unflag-${note.id}`}
+                      onClick={() => toggleRevise(note.id)}
+                    >
+                      <FlagOff className="h-4 w-4" />
+                    </Button>
+                  )}
                 </li>
               )
             })}

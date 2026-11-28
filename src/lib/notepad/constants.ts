@@ -13,6 +13,10 @@ export const SUBJECT_COLORS = [
 
 export const STORAGE_KEY = 'studypad-data-v1'
 
+/** V10.10 — a note not edited for this many days joins the To-revise list
+ *  automatically (Settings → Home screen → "Add older notes to To revise") */
+export const REVISE_STALE_DAYS = 7
+
 // ---------------------------------------------------------------------------
 // Note excerpts
 //
