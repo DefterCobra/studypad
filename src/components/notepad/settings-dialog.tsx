@@ -11,6 +11,7 @@ import {
   Monitor,
   Moon,
   MoonStar,
+  PanelsTopLeft,
   RotateCcw,
   SlidersHorizontal,
   Sun,
@@ -51,7 +52,7 @@ interface SettingsDialogProps {
  * (with a back button) on phones. Each category panel below keeps the exact
  * controls it had before — only the navigation around them is new.
  */
-type SettingsCategory = 'font' | 'cloud' | 'optimisation' | 'home'
+type SettingsCategory = 'font' | 'cloud' | 'optimisation' | 'home' | 'screen'
 
 const CATEGORIES: {
   id: SettingsCategory
@@ -88,6 +89,13 @@ const CATEGORIES: {
     icon: House,
     tile: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
   },
+  {
+    id: 'screen',
+    label: 'Screen',
+    hint: 'Panes & layout on desktop',
+    icon: PanelsTopLeft,
+    tile: 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
+  },
 ]
 
 export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
@@ -98,6 +106,8 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const continueFromLastNote = usePrefsStore((s) => s.continueFromLastNote)
   const perfMode = usePrefsStore((s) => s.perfMode)
   const homeShowAllNotes = usePrefsStore((s) => s.homeShowAllNotes)
+  const autoHidePanes = usePrefsStore((s) => s.autoHidePanes)
+  const setAutoHidePanes = usePrefsStore((s) => s.setAutoHidePanes)
   const homeBatch = usePrefsStore((s) => s.homeBatch)
   const animations = usePrefsStore((s) => s.animations)
   const setFont = usePrefsStore((s) => s.setFont)
@@ -664,11 +674,63 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     </>
   )
 
+  const screenPanel = (
+    <>
+      <section data-testid="auto-hide-panes-control">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Auto-hide panes
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground/80">
+          Yes: on a computer, picking a chapter hides the Subjects pane and shows its notes
+          with a Back button — one list at a time, more room for the editor. No: the panes
+          stay put, as before (you can still collapse them yourself). Phones already work
+          one pane at a time.
+        </p>
+        <div
+          className="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
+          role="radiogroup"
+          aria-label="Auto-hide panes"
+        >
+          {(
+            [
+              { value: true, label: 'Yes', hint: 'Subjects hide, notes + Back' },
+              { value: false, label: 'No', hint: 'Panes stay as they are' },
+            ] as { value: boolean; label: string; hint: string }[]
+          ).map((opt) => {
+            const selected = autoHidePanes === opt.value
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setAutoHidePanes(opt.value)}
+                data-testid={`auto-hide-panes-${opt.value ? 'yes' : 'no'}`}
+                className={cn(
+                  'rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
+                  selected
+                    ? 'bg-background shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {opt.label}
+                <span className="mt-0.5 block text-[10px] font-normal text-muted-foreground/80">
+                  {opt.hint}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </section>
+    </>
+  )
+
   const panels: Record<SettingsCategory, ReactNode> = {
     font: fontPanel,
     cloud: cloudPanel,
     optimisation: optimisationPanel,
     home: homePanel,
+    screen: screenPanel,
   }
 
   // ---------- chrome pieces shared across the three layouts ----------

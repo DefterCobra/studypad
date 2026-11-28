@@ -162,6 +162,7 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
   const flashcards = useNotepadStore((s) => s.flashcards)
   const quizzes = useNotepadStore((s) => s.quizzes)
   const setNotesCollapsed = usePrefsStore((s) => s.setNotesCollapsed)
+  const autoHidePanes = usePrefsStore((s) => s.autoHidePanes)
   const selectedChapterId = useNotepadStore((s) => s.selectedChapterId)
   const selectedNoteId = useNotepadStore((s) => s.selectedNoteId)
   const selectedCardId = useNotepadStore((s) => s.selectedCardId)
@@ -265,7 +266,12 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
       <div className="space-y-3 border-b p-3">
         <div className="flex items-center gap-2">
           {onBack && (
-            <Button variant="ghost" size="icon" className="h-7 w-7 lg:hidden" onClick={onBack}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn('h-7 w-7', !autoHidePanes && 'lg:hidden')}
+              onClick={onBack}
+            >
               <ChevronLeft className="h-4 w-4" />
               <span className="sr-only">Back to subjects</span>
             </Button>
@@ -345,7 +351,7 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
             <Button
               variant="ghost"
               size="icon"
-              className="hidden h-8 w-8 lg:inline-flex"
+              className={cn('hidden h-8 w-8', !autoHidePanes && 'lg:inline-flex')}
               title="Hide the notes pane"
               data-testid="notes-collapse"
               onClick={() => setNotesCollapsed(true)}

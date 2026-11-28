@@ -107,6 +107,15 @@ function NotepadWorkspace({
   )
 
   const [mobileView, setMobileView] = useState<MobileView>('tree')
+  // V10.9 — Auto-hide panes (desktop): which list pane is open, Subjects or
+  // Notes. Kept in step with the phone's pane navigation so both flows share
+  // the same chapter-click / back-button wiring.
+  const [listStage, setListStage] = useState<'subjects' | 'notes'>('subjects')
+  const showPane = (view: MobileView) => {
+    setMobileView(view)
+    if (view === 'tree') setListStage('subjects')
+    else if (view === 'notes') setListStage('notes')
+  }
   const [cheatOpen, setCheatOpen] = useState(false)
   const [clearOpen, setClearOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
@@ -305,6 +314,11 @@ function NotepadWorkspace({
   const notesCollapsed = usePrefsStore((s) => s.notesCollapsed)
   const setSubjectsCollapsed = usePrefsStore((s) => s.setSubjectsCollapsed)
   const setNotesCollapsed = usePrefsStore((s) => s.setNotesCollapsed)
+  const autoHidePanes = usePrefsStore((s) => s.autoHidePanes)
+  // desktop list-pane visibility: Auto-hide shows one at a time, otherwise the
+  // manual collapse prefs decide (phones ignore both — every class is lg:)
+  const subjectsHiddenLg = autoHidePanes ? listStage !== 'subjects' : subjectsCollapsed
+  const notesHiddenLg = autoHidePanes ? listStage !== 'notes' : notesCollapsed
   const floatNavMobile = screen === 'workspace' && !(sideLeft && sideRight) && mobileView === 'tree' && !focusActive
   useEffect(() => {
     if (sideBySide && (!sideLeft || !sideRight)) setSideBySide(null)
@@ -376,7 +390,7 @@ function NotepadWorkspace({
   const leaveHome = () => {
     setSideBySide(null)
     setScreen('workspace')
-    setMobileView('editor')
+    showPane('editor')
   }
   const openNoteFromHome = (noteId: string) => {
     selectNote(noteId)
@@ -400,7 +414,7 @@ function NotepadWorkspace({
   const openSidebarFromHome = () => {
     setSideBySide(null)
     setScreen('workspace')
-    setMobileView('tree')
+    showPane('tree')
   }
   // V10 "View notes" — leave the home screen without opening anything;
   // mobile lands on the notes list, desktop shows the workspace as-is
@@ -457,7 +471,7 @@ function NotepadWorkspace({
   const handleWelcomeChoice = (choice: WelcomeChoice, returning: boolean) => {
     if (choice === 'fresh') {
       clearAll()
-      setMobileView('tree')
+      showPane('tree')
       toast({
         title: 'Starting afresh',
         description: 'Your notepad is empty — add your first subject to begin.',
@@ -686,7 +700,7 @@ function NotepadWorkspace({
           onOpenNote={() => {
             setSideBySide(null)
             setScreen('workspace')
-            setMobileView('editor')
+            showPane('editor')
           }}
           onSideBySide={() => setSideBySideDialogOpen(true)}
         />
@@ -739,12 +753,16 @@ function NotepadWorkspace({
           <>
         <aside
           className={cn(
-            'w-full shrink-0 overflow-y-auto border-r bg-muted/20 max-lg:pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]',
-            'lg:w-64',
+            'w-full shrink-0 overflow-y-auto overflow-x-hidden border-r bg-muted/20 max-lg:pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]',
+            // desktop: collapsing animates the width to 0 instead of popping
+            subjectsHiddenLg
+              ? 'lg:invisible lg:w-0 lg:border-r-0 lg:opacity-0'
+              : 'lg:w-64',
+            animsOn && 'lg:transition-[width,opacity,visibility] lg:duration-200 lg:ease-out',
             focusActive
               ? 'hidden'
               : cn(
-                  subjectsCollapsed ? 'lg:hidden' : 'lg:block',
+                  'lg:block',
                   mobileView === 'tree'
                     ? animsOn
                       ? 'block anim-view-enter'
@@ -754,8 +772,19 @@ function NotepadWorkspace({
           )}
           aria-label="Subjects"
         >
-          <Sidebar onOpenChapter={() => setMobileView('notes')} />
+          {/* fixed inner width so the list doesn't re-wrap while the pane shrinks */}
+          <div className="h-full lg:w-64">
+            <Sidebar onOpenChapter={() => showPane('notes')} />
+          </div>
         </aside>
+        {/* desktop: the slim show-handle left behind by a manually collapsed pane */}
+        {!focusActive && !autoHidePanes && subjectsCollapsed && (
+          <PaneHandle
+            label="Show the subjects pane"
+            testid="subjects-expand"
+            onClick={() => setSubjectsCollapsed(false)}
+          />
+        )}
         {/* desktop: the slim show-handle left behind by a collapsed pane */}
         {!focusActive && subjectsCollapsed && (
           <PaneHandle
@@ -767,11 +796,13 @@ function NotepadWorkspace({
 
         <section
           className={cn(
-            'w-full shrink-0 lg:w-80',
+            'w-full shrink-0 lg:overflow-hidden',
+            notesHiddenLg ? 'lg:invisible lg:w-0 lg:opacity-0' : 'lg:w-80',
+            animsOn && 'lg:transition-[width,opacity,visibility] lg:duration-200 lg:ease-out',
             focusActive
               ? 'hidden'
               : cn(
-                  notesCollapsed ? 'lg:hidden' : 'lg:block',
+                  'lg:block',
                   mobileView === 'notes'
                     ? animsOn
                       ? 'block anim-view-enter'
@@ -781,17 +812,19 @@ function NotepadWorkspace({
           )}
           aria-label="Notes list"
         >
-          <NotesPane
-            onBack={() => setMobileView('tree')}
-            onOpenNote={() => setMobileView('editor')}
-            onImportMd={() => setMdImportOpen(true)}
-          />
+          <div className="h-full lg:w-80">
+            <NotesPane
+              onBack={() => showPane('tree')}
+              onOpenNote={() => showPane('editor')}
+              onImportMd={() => setMdImportOpen(true)}
+            />
+          </div>
         </section>
-        {!focusActive && notesCollapsed && (
+        {!focusActive && notesHiddenLg && (
           <PaneHandle
             label="Show the notes pane"
             testid="notes-expand"
-            onClick={() => setNotesCollapsed(false)}
+            onClick={() => (autoHidePanes ? setListStage('notes') : setNotesCollapsed(false))}
           />
         )}
 
@@ -818,24 +851,24 @@ function NotepadWorkspace({
           >
           {chapterTab === 'flashcards' ? (
             <FlashcardsPane
-              onBack={() => setMobileView('notes')}
-              onOpenSidebar={() => setMobileView('tree')}
+              onBack={() => showPane('notes')}
+              onOpenSidebar={() => showPane('tree')}
               focusMode={focusMode}
               onEnterFocus={enterFocus}
               onExitFocus={exitFocus}
             />
           ) : chapterTab === 'quiz' ? (
             <QuizPane
-              onBack={() => setMobileView('notes')}
-              onOpenSidebar={() => setMobileView('tree')}
+              onBack={() => showPane('notes')}
+              onOpenSidebar={() => showPane('tree')}
               focusMode={focusMode}
               onEnterFocus={enterFocus}
               onExitFocus={exitFocus}
             />
           ) : (
             <MultiEditorPane
-              onBack={() => setMobileView('notes')}
-              onOpenSidebar={() => setMobileView('tree')}
+              onBack={() => showPane('notes')}
+              onOpenSidebar={() => showPane('tree')}
               onOpenCheatSheet={() => setCheatOpen(true)}
               onPrint={() => setPrintOpen(true)}
               focusMode={focusMode}
@@ -900,13 +933,13 @@ function NotepadWorkspace({
       <MdImportDialog
         open={mdImportOpen}
         onOpenChange={setMdImportOpen}
-        onImported={() => setMobileView('editor')}
+        onImported={() => showPane('editor')}
       />
       <ExportNotesDialog open={exportZipOpen} onOpenChange={setExportZipOpen} />
       <ImportZipDialog
         open={importZipOpen}
         onOpenChange={setImportZipOpen}
-        onImported={() => setMobileView('editor')}
+        onImported={() => showPane('editor')}
       />
 
       <input
@@ -935,7 +968,7 @@ function NotepadWorkspace({
               onClick={() => {
                 clearAll()
                 setClearOpen(false)
-                setMobileView('tree')
+                showPane('tree')
                 toast({ title: 'All data cleared', description: 'Your notepad is empty now.' })
               }}
             >

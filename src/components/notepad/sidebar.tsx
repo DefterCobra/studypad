@@ -48,6 +48,7 @@ export function Sidebar({ onOpenChapter }: SidebarProps) {
   const notes = useNotepadStore((s) => s.notes)
   const selectedChapterId = useNotepadStore((s) => s.selectedChapterId)
   const setSubjectsCollapsed = usePrefsStore((s) => s.setSubjectsCollapsed)
+  const autoHidePanes = usePrefsStore((s) => s.autoHidePanes)
   const {
     addSubject,
     renameSubject,
@@ -134,11 +135,12 @@ export function Sidebar({ onOpenChapter }: SidebarProps) {
               <Plus className="h-4 w-4" />
               <span className="sr-only">New subject</span>
             </Button>
-            {/* desktop only — phones navigate pane-by-pane instead */}
+            {/* desktop only — phones navigate pane-by-pane instead; Auto-hide
+                panes mode does the hiding itself, so no manual button there */}
             <Button
               variant="ghost"
               size="icon"
-              className="hidden h-7 w-7 lg:inline-flex"
+              className={cn('hidden h-7 w-7', !autoHidePanes && 'lg:inline-flex')}
               title="Hide the subjects pane"
               data-testid="subjects-collapse"
               onClick={() => setSubjectsCollapsed(true)}

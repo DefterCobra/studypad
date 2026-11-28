@@ -103,6 +103,11 @@ interface PrefsState {
    *  slim show-handle (per-device UI prefs; phones ignore them) */
   subjectsCollapsed: boolean
   notesCollapsed: boolean
+  /** V10.9 — desktop "Auto-hide panes" (Settings → Screen): picking a chapter
+   *  hides the Subjects pane and shows its notes with a Back button. Off keeps
+   *  the classic always-visible panes (default) */
+  autoHidePanes: boolean
+  setAutoHidePanes: (value: boolean) => void
   setSubjectsCollapsed: (value: boolean) => void
   setNotesCollapsed: (value: boolean) => void
   setFont: (font: FontId) => void
@@ -223,6 +228,7 @@ export const usePrefsStore = create<PrefsState>()(
       navRailCollapsed: false,
       subjectsCollapsed: false,
       notesCollapsed: false,
+      autoHidePanes: false,
       setFont: (font) => set({ font }),
       setNoteSize: (noteSize) => set({ noteSize }),
       setTabMode: (tabMode) => set({ tabMode }),
@@ -235,6 +241,7 @@ export const usePrefsStore = create<PrefsState>()(
       setNavRailCollapsed: (navRailCollapsed) => set({ navRailCollapsed }),
       setSubjectsCollapsed: (subjectsCollapsed) => set({ subjectsCollapsed }),
       setNotesCollapsed: (notesCollapsed) => set({ notesCollapsed }),
+      setAutoHidePanes: (autoHidePanes) => set({ autoHidePanes }),
       resetPrefs: () =>
         set({
           font: 'default',
@@ -249,6 +256,7 @@ export const usePrefsStore = create<PrefsState>()(
           navRailCollapsed: false,
           subjectsCollapsed: false,
           notesCollapsed: false,
+          autoHidePanes: false,
         }),
     }),
     {
