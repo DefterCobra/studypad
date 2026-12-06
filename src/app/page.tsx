@@ -47,6 +47,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { useNotepadStore, useSelectedNote, resetPadToSeeds } from '@/lib/notepad/store'
+import { ensureNoteBodies } from '@/lib/notepad/note-body'
 import { hasStoredData } from '@/lib/notepad/idb-storage'
 import { getLastOpenNote, setLastOpenNote } from '@/lib/notepad/last-note'
 import { setActiveUserId } from '@/lib/notepad/active-user'
@@ -327,7 +328,16 @@ function NotepadWorkspace({
   const { importData, clearAll } = useNotepadStore()
   const { toast } = useToast()
 
-  const handleExport = () => {
+  const handleExport = async () => {
+    // V10.13: a backup must hold every body — download notes still in the cloud first
+    if (!(await ensureNoteBodies())) {
+      toast({
+        title: 'Some notes are still in the cloud',
+        description: 'They could not be downloaded, so the backup would be incomplete. Check your connection and try again.',
+        variant: 'destructive',
+      })
+      return
+    }
     const state = useNotepadStore.getState()
     const backup: NotepadBackup = {
       subjects: state.subjects,

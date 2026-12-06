@@ -3,6 +3,7 @@
 import { Columns2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { MarkdownPreview } from '@/components/notepad/markdown-preview'
+import { NoteBodyGate } from '@/components/notepad/note-body-gate'
 import { cn } from '@/lib/utils'
 import type { Chapter, Note } from '@/lib/notepad/types'
 
@@ -63,11 +64,15 @@ function SidePane({ note, chapter }: { note: Note; chapter: string }) {
             </p>
           )}
         </header>
-        {note.content.trim() ? (
-          <MarkdownPreview content={note.content} />
-        ) : (
-          <p className={cn('text-sm italic text-muted-foreground')}>This note is empty so far.</p>
-        )}
+        <NoteBodyGate note={note}>
+          {() =>
+            note.content.trim() ? (
+              <MarkdownPreview content={note.content} />
+            ) : (
+              <p className={cn('text-sm italic text-muted-foreground')}>This note is empty so far.</p>
+            )
+          }
+        </NoteBodyGate>
       </div>
     </section>
   )

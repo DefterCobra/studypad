@@ -16,6 +16,8 @@ export interface StorageStats {
   /** distinct images — the same image pasted twice is stored once with per-note sync */
   uniqueImageChars: number
   notes: number
+  /** V10.13 — notes whose body is still only in the cloud (not counted in the sizes) */
+  cloudOnly: number
   biggest: { id: string; title: string; chars: number; images: number }[]
 }
 
@@ -37,7 +39,7 @@ export function computeStorageStats(d: PadData, top = 5): StorageStats {
     imageCount += count
     return { chars: s.length, images: count }
   }
-  const sizes = d.notes.map((n) => ({ id: n.id, title: n.title || 'Untitled', ...measure(n.content) }))
+  const sizes = d.notes.filter((n) => !n.stub).map((n) => ({ id: n.id, title: n.title || 'Untitled', ...measure(n.content) }))
   for (const f of d.flashcards) {
     measure(f.front)
     measure(f.back)
@@ -53,6 +55,7 @@ export function computeStorageStats(d: PadData, top = 5): StorageStats {
     imageCount,
     uniqueImageChars: [...unique.values()].reduce((a, b) => a + b, 0),
     notes: d.notes.length,
+    cloudOnly: d.notes.filter((n) => n.stub).length,
     biggest: sizes.sort((a, b) => b.chars - a.chars).slice(0, top),
   }
 }

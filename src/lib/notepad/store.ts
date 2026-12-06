@@ -605,6 +605,12 @@ export const useNotepadStore = create<NotepadStore>()(
         set((s) => ({
           notes: s.notes.map((n) => {
             if (n.id !== id) return n
+            // V10.13: a stub's body is still in the cloud — writing one here would
+            // replace the real note. Renames are fine (sync carries them over).
+            if (n.stub && patch.content !== undefined) {
+              if (patch.title === undefined || patch.title === n.title) return n
+              return { ...n, title: patch.title, updatedAt: Date.now() }
+            }
             const changed = (patch.title !== undefined && patch.title !== n.title) ||
               (patch.content !== undefined && patch.content !== n.content)
             return changed ? { ...n, ...patch, updatedAt: Date.now() } : n

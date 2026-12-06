@@ -21,6 +21,12 @@
  * Uploads are compare-and-set against each record's hash in the index, so a
  * device that raced us just makes this round retry.
  *
+ * V10.13 — stub notes (body still in the cloud, see Note.stub) take no part
+ * in the comparison: they follow the cloud's index entry without downloading,
+ * unless the user pinned / renamed / moved one here — then its body is
+ * downloaded, the change applied, and the result uploaded like any edit.
+ * With `lazyNotes`, notes this device has no body for arrive as stubs.
+ *
  * Deliberately free of store / Firestore imports — sync.ts wires it up, and a
  * plain script can drive it with an in-memory backend.
  */
@@ -30,9 +36,13 @@ import {
   contentHash,
   isImageChunkId,
   joinPieces,
+  materialize,
   merge3,
   mergeDecks,
+  noteKey,
+  noteMetaSig,
   parseStructure,
+  stubFromEntry,
   splitRecord,
   structureJson,
   type PadData,
@@ -57,6 +67,8 @@ export interface RecordIO {
    *  the cloud copy then replaces it outright instead of being merged */
   pristine: boolean
   newId(): string
+  /** V10.13 — notes without a body on this device arrive as stubs instead of being downloaded */
+  lazyNotes?: boolean
 }
 
 export type RecordSyncResult =
@@ -73,6 +85,15 @@ class Retry extends Error {}
 
 const CONFLICT_SUFFIX = ' (conflict copy)'
 
+/** what a stub "is" for change detection — its cloud version plus its local meta */
+const stubSig = (n: Note) => `stub:${n.stub!.h}:${noteMetaSig(n)}`
+
+function stubsOf(d: PadData): Map<string, Note> {
+  const out = new Map<string, Note>()
+  for (const n of d.notes) if (n.stub) out.set(noteKey(n.id), n)
+  return out
+}
+
 /** download one record, reusing chunks this device already holds */
 async function fetchRecord(
   rb: RecordBackend,
@@ -81,8 +102,9 @@ async function fetchRecord(
   expectHash: string,
   localJson: string | undefined,
 ): Promise<{ json: string; chunks: string[] }> {
-  const ids = await rb.getRecordChunks(pad, key)
-  if (!ids) throw new Retry() // index and record doc briefly disagree — read again
+  const rec = await rb.getRecordChunks(pad, key)
+  if (!rec) throw new Retry() // index and record doc briefly disagree — read again
+  const ids = rec.chunks
   const have = new Map<string, string>()
   if (localJson) for (const p of splitRecord(localJson)) have.set(chunkDocId(pad, key, p), p.data)
   const missing = ids.filter((id) => !have.has(id))
@@ -91,6 +113,25 @@ async function fetchRecord(
   const json = joinPieces(ids.map((id) => have.get(id)!))
   if (contentHash(json) !== expectHash) throw new Retry()
   return { json, chunks: ids }
+}
+
+/**
+ * Download one note's current body (V10.13 — opening a stub, background
+ * download). Returns null when the note no longer exists in the cloud.
+ */
+export async function fetchNoteBody(rb: RecordBackend, pad: string, id: string): Promise<Note | null> {
+  const key = noteKey(id)
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const rec = await rb.getRecordChunks(pad, key)
+    if (!rec) return null
+    try {
+      const { json } = await fetchRecord(rb, pad, key, rec.h, undefined)
+      return JSON.parse(json) as Note
+    } catch (e) {
+      if (!(e instanceof Retry)) throw e // a concurrent upload replaced the chunks — read again
+    }
+  }
+  throw new Error('The note kept changing while downloading — try again.')
 }
 
 export async function syncRecordsOnce(rb: RecordBackend, pad: string, io: RecordIO): Promise<RecordSyncResult> {
@@ -116,34 +157,51 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
   // ---- phase 1: decide, and download what we need -------------------------
   const d0 = io.getData()
   const L0 = buildRecords(d0)
-  type Act = 'pull' | 'drop' | 'conflict'
+  const stubs0 = stubsOf(d0)
+  /** what a record "is" on this device right now: body hash, stub signature, or absent */
+  const sigOf = (L: Map<string, { hash: string }>, stubs: Map<string, Note>, key: string): string | null =>
+    L.get(key)?.hash ?? (stubs.has(key) ? stubSig(stubs.get(key)!) : null)
+  type Act = 'pull' | 'drop' | 'conflict' | 'restub' | 'materialize'
   const acts = new Map<string, { act: Act; l: string | null }>()
+  const lazy = (key: string) => io.lazyNotes === true && key.startsWith('n:')
   for (const key of new Set([...L0.keys(), ...Object.keys(remote), ...Object.keys(base.records)])) {
+    if (stubs0.has(key)) continue // handled below
     const l = L0.get(key)?.hash ?? null
     const r = remote[key]?.h ?? null
     const b = base.records[key]?.h ?? null
+    // a note with no body here: in lazy mode it arrives as a stub
+    const pullAct: Act = l === null && lazy(key) ? 'restub' : 'pull'
     if (pristine) {
-      if (r) acts.set(key, { act: 'pull', l })
+      if (r) acts.set(key, { act: pullAct, l })
       else if (l) acts.set(key, { act: 'drop', l })
       continue
     }
     if (l === r) continue
-    if (l === b) acts.set(key, { act: r ? 'pull' : 'drop', l })
+    if (l === b) acts.set(key, { act: r ? pullAct : 'drop', l })
     else if (r === b) continue // only this device changed — uploaded in phase 3
-    else if (l === null) acts.set(key, { act: 'pull', l }) // edited in the cloud, deleted here: keep the edit
+    else if (l === null) acts.set(key, { act: pullAct, l }) // edited in the cloud, deleted here: keep the edit
     else if (r === null) continue // edited here, deleted in the cloud: keep the edit
     else acts.set(key, { act: 'conflict', l })
+  }
+  for (const [key, n] of stubs0) {
+    const e = remote[key]
+    const l = stubSig(n)
+    if (!e) acts.set(key, { act: 'drop', l }) // deleted in the cloud
+    else if (pristine) acts.set(key, { act: 'restub', l })
+    else if (noteMetaSig(n) !== n.stub!.m) acts.set(key, { act: 'materialize', l }) // pinned / renamed / moved here
+    else if (e.h !== n.stub!.h) acts.set(key, { act: 'restub', l }) // newer in the cloud: follow without downloading
   }
 
   const fetched = new Map<string, { json: string; chunks: string[] }>()
   for (const [key, a] of acts) {
-    if (a.act === 'drop') continue
+    if (a.act === 'drop' || a.act === 'restub') continue
     fetched.set(key, await fetchRecord(rb, pad, key, remote[key].h, L0.get(key)?.json))
   }
 
   // ---- phase 2: apply to the device's current data ------------------------
   const d = io.getData()
   const Lnow = d === d0 ? L0 : buildRecords(d)
+  const stubsNow = d === d0 ? stubs0 : stubsOf(d)
   let notes: Note[] = [...d.notes]
   let flashcards: Flashcard[] = [...d.flashcards]
   let quizzes: Quiz[] = [...d.quizzes]
@@ -161,14 +219,16 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
 
   for (const [key, a] of acts) {
     // edited on this device while we were downloading: leave it for the next round
-    if ((Lnow.get(key)?.hash ?? null) !== a.l) continue
+    if (sigOf(Lnow, stubsNow, key) !== a.l) continue
     const kind = key[0]
     const id = key.slice(2)
     const rem = fetched.get(key)?.json
     changed = true
-    if (a.act === 'pull') pulled++
+    if (a.act === 'pull' || a.act === 'restub') pulled++
     if (kind === 'n') {
       if (a.act === 'drop') notes = notes.filter((n) => n.id !== id)
+      else if (a.act === 'restub') notes = upsert(notes, stubFromEntry(id, remote[key]))
+      else if (a.act === 'materialize') notes = upsert(notes, materialize(stubsNow.get(key)!, JSON.parse(rem!) as Note))
       else if (a.act === 'pull') notes = upsert(notes, JSON.parse(rem!) as Note)
       else {
         conflicts++
@@ -247,9 +307,9 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
     // this round uploads the result instead of resolving the same conflict twice.
     const handled: RecordBase = { structure: rs ?? base.structure, records: { ...base.records } }
     for (const [key, a] of acts) {
-      if ((Lnow.get(key)?.hash ?? null) !== a.l) continue
+      if (sigOf(Lnow, stubsNow, key) !== a.l) continue
       if (a.act === 'drop') delete handled.records[key]
-      else handled.records[key] = { h: remote[key].h, chunks: fetched.get(key)!.chunks }
+      else handled.records[key] = { h: remote[key].h, chunks: fetched.get(key)?.chunks ?? [] }
     }
     await io.saveBase(handled)
     base.structure = handled.structure
@@ -259,6 +319,7 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
   // ---- phase 3: upload what differs from the cloud ------------------------
   const d2 = io.getData()
   const L2 = d2 === d0 ? L0 : buildRecords(d2)
+  const stubs2 = d2 === d0 ? stubs0 : stubsOf(d2)
   const s2 = structureJson(d2)
   const s2Hash = contentHash(s2)
 
@@ -276,6 +337,7 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
     return b && b.h === remote[key]?.h ? b.chunks : null
   }
   for (const key of new Set([...L2.keys(), ...Object.keys(remote)])) {
+    if (stubs2.has(key)) continue // no body here — nothing to upload, and certainly not a deletion
     const rec = L2.get(key)
     const r = remote[key]?.h ?? null
     if ((rec?.hash ?? null) === r) continue
@@ -294,6 +356,11 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
 
   let committed: RecordIndex | null = idx
   if (puts.length || dels.length || structureChanged) {
+    // a record that arrived as a stub has no chunk list here yet: look it up so
+    // the superseded text chunks can still be cleaned up after this upload
+    for (const x of [...puts, ...dels]) {
+      if (x.old && x.old.length === 0 && remote[x.key]) x.old = (await rb.getRecordChunks(pad, x.key))?.chunks ?? null
+    }
     if (toUpload.size) await rb.putChunks([...toUpload].map(([id, data]) => ({ id, data })))
     const keys = [...puts.map((p) => p.key), ...dels.map((x) => x.key)]
     for (let i = 0; i < Math.max(1, keys.length); i += COMMIT_GROUP) {
@@ -326,7 +393,9 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
   const cloud = committed?.records ?? {}
   for (const key of new Set([...Object.keys(cloud), ...Object.keys(base.records)])) {
     const entry = cloud[key]
-    if (entry && (L2.get(key)?.hash ?? null) === entry.h) {
+    if (entry && stubs2.has(key) && stubs2.get(key)!.stub!.h === entry.h) {
+      nextBase.records[key] = { h: entry.h, chunks: base.records[key]?.h === entry.h ? base.records[key].chunks : [] }
+    } else if (entry && (L2.get(key)?.hash ?? null) === entry.h) {
       const chunks = putChunks.get(key) ?? fetched.get(key)?.chunks ?? (base.records[key]?.h === entry.h ? base.records[key].chunks : [])
       nextBase.records[key] = { h: entry.h, chunks }
     } else if (base.records[key]) {

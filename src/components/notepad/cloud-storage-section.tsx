@@ -127,6 +127,13 @@ export function CloudStorageSection() {
             value={`${formatBytes(stats.imageChars)} · ${pct}%`}
             testId="storage-images"
           />
+          {stats.cloudOnly > 0 && (
+            <Row
+              label="Still in the cloud"
+              value={`${stats.cloudOnly} note${stats.cloudOnly === 1 ? '' : 's'} · downloading`}
+              testId="storage-cloud-only"
+            />
+          )}
           {stats.uniqueImageChars < stats.imageChars * 0.95 && (
             <Row label="Images, repeats counted once" value={formatBytes(stats.uniqueImageChars)} />
           )}

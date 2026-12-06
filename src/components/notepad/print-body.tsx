@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { MarkdownPreview } from './markdown-preview'
 import type { Chapter, Note, Subject } from '@/lib/notepad/types'
 import type { PrintSettings } from '@/lib/notepad/print'
+import { NoteBodyGate } from './note-body-gate'
 
 export interface PrintBodyProps {
   note: Note
@@ -53,16 +54,20 @@ export function PrintBody({ note, subject, chapter, settings }: PrintBodyProps) 
         !settings.backgrounds && 'print-no-bg',
       )}
     >
-      <MarkdownPreview
-        content={note.content}
-        className="print-content"
-        style={{ fontSize: `${settings.textSizePt}pt` }}
-        prepend={
-          settings.titleBlock ? (
-            <PrintTitleBlock note={note} subject={subject} chapter={chapter} />
-          ) : null
-        }
-      />
+      <NoteBodyGate note={note}>
+        {() => (
+          <MarkdownPreview
+            content={note.content}
+            className="print-content"
+            style={{ fontSize: `${settings.textSizePt}pt` }}
+            prepend={
+              settings.titleBlock ? (
+                <PrintTitleBlock note={note} subject={subject} chapter={chapter} />
+              ) : null
+            }
+          />
+        )}
+      </NoteBodyGate>
     </div>
   )
 }

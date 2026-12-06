@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { useNotepadStore, sortNotes } from '@/lib/notepad/store'
+import { noteText } from '@/lib/notepad/note-body'
 import { makeExcerpt } from '@/lib/notepad/constants'
 import { getLastOpenNote } from '@/lib/notepad/last-note'
 import { allUsers, useUsersStore } from '@/lib/notepad/users'
@@ -201,7 +202,7 @@ export function HomeScreen({
                 {pickupNote.title || 'Untitled note'}
               </span>
               <span className="mt-0.5 block truncate text-sm text-muted-foreground">
-                {makeExcerpt(pickupNote.content, 120) || 'Empty note'}
+                {makeExcerpt(noteText(pickupNote), 120) || 'Empty note'}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white transition-colors group-hover:bg-emerald-700">
@@ -284,7 +285,7 @@ export function HomeScreen({
                 testid={`home-note-${note.id}`}
                 onClick={() => onOpenNote(note.id)}
                 title={note.title || 'Untitled note'}
-                sub={makeExcerpt(note.content, 64)}
+                sub={makeExcerpt(noteText(note), 64)}
                 context={contextFor(note.chapterId)}
                 time={timeAgo(note.updatedAt)}
               />
@@ -343,7 +344,7 @@ function AllNotesSection({
     const q = query.trim().toLowerCase()
     if (!q) return pool
     return pool.filter(
-      (n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q),
+      (n) => n.title.toLowerCase().includes(q) || noteText(n).toLowerCase().includes(q),
     )
   }, [notes, query])
 
@@ -459,7 +460,7 @@ function AllNotesRow({
   context: PickContext
   onOpenNote: (noteId: string) => void
 }) {
-  const sub = useMemo(() => makeExcerpt(note.content, 64), [note.content])
+  const sub = useMemo(() => makeExcerpt(noteText(note), 64), [note])
   const time = useMemo(() => timeAgo(note.updatedAt), [note.updatedAt])
   return (
     <PickRow

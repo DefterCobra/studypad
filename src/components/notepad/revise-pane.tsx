@@ -15,6 +15,7 @@ import { ArrowRight, Flag, FlagOff, NotebookPen, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useNotepadStore } from '@/lib/notepad/store'
+import { noteText } from '@/lib/notepad/note-body'
 import { makeExcerpt, REVISE_STALE_DAYS } from '@/lib/notepad/constants'
 import { usePrefsStore } from '@/lib/prefs'
 import { cn } from '@/lib/utils'
@@ -131,7 +132,7 @@ export function RevisePane({ onOpenNote }: RevisePaneProps) {
                         {note.title || 'Untitled note'}
                       </span>
                       <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                        {makeExcerpt(note.content, 90) || 'Empty note'}
+                        {makeExcerpt(noteText(note), 90) || 'Empty note'}
                       </span>
                       <span className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                         {subject?.color && (

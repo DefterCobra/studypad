@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { useNotepadStore, sortNotes } from '@/lib/notepad/store'
 import { useToast } from '@/hooks/use-toast'
 import { buildNotesZip } from '@/lib/notepad/zip-export'
+import { ensureNoteBodies } from '@/lib/notepad/note-body'
 
 type CheckedState = boolean | 'indeterminate'
 
@@ -140,7 +141,16 @@ export function ExportNotesDialog({ open, onOpenChange }: ExportNotesDialogProps
     if (zipping || selectedCount === 0) return
     setZipping(true)
     try {
-      const picked = notes.filter((n) => selected.has(n.id))
+      // V10.13: notes still in the cloud are downloaded first
+      if (!(await ensureNoteBodies([...selected]))) {
+        toast({
+          title: 'Some notes are still in the cloud',
+          description: 'They could not be downloaded — check your connection and try again.',
+          variant: 'destructive',
+        })
+        return
+      }
+      const picked = useNotepadStore.getState().notes.filter((n) => selected.has(n.id))
       const result = await buildNotesZip(picked, chapters, subjects)
       const url = URL.createObjectURL(result.blob)
       const a = document.createElement('a')

@@ -14,6 +14,7 @@
  * be exercised from a plain script.
  */
 import type { Chapter, Flashcard, Note, Quiz, Subject } from './types'
+import type { RecordIndexEntry } from './sync-backends'
 
 // ---------------------------------------------------------------- hashing
 
@@ -158,7 +159,7 @@ export interface LocalRecord {
   meta: RecordMeta
 }
 
-const noteKey = (id: string) => `n:${id}`
+export const noteKey = (id: string) => `n:${id}`
 const deckKey = (chapterId: string) => `d:${chapterId}`
 const quizKey = (id: string) => `q:${id}`
 
@@ -174,10 +175,53 @@ export function plainExcerpt(md: string, max = 100): string {
     .slice(0, max)
 }
 
-/** every syncable record of a pad, keyed `n:` note / `d:` deck / `q:` quiz */
+/** the note fields a stub can change without its body (V10.13) */
+export function noteMetaSig(n: Pick<Note, 'title' | 'chapterId' | 'pinned' | 'revise' | 'order'>): string {
+  return JSON.stringify([n.title, n.chapterId, !!n.pinned, !!n.revise, n.order ?? null])
+}
+
+/** a body-less note built from its cloud index entry (V10.13) */
+export function stubFromEntry(id: string, e: Pick<RecordIndexEntry, 'h' | 'm'>): Note {
+  const m = e.m
+  const n: Note = {
+    id,
+    chapterId: m.c,
+    title: m.t ?? '',
+    content: '',
+    pinned: !!m.p,
+    ...(m.r ? { revise: true } : {}),
+    ...(m.o !== undefined ? { order: m.o } : {}),
+    createdAt: m.cr ?? m.u,
+    updatedAt: m.u,
+  }
+  n.stub = { h: e.h, x: m.x ?? '', m: noteMetaSig(n) }
+  return n
+}
+
+/** a downloaded body, with any pin / rename / move made on the stub carried over */
+export function materialize(stub: Note, body: Note): Note {
+  if (!stub.stub || noteMetaSig(stub) === stub.stub.m) return body
+  const out: Note = {
+    ...body,
+    title: stub.title,
+    chapterId: stub.chapterId,
+    pinned: stub.pinned,
+    updatedAt: Math.max(body.updatedAt, stub.updatedAt),
+  }
+  if (stub.revise) out.revise = true
+  else delete out.revise
+  if (stub.order !== undefined) out.order = stub.order
+  else delete out.order
+  return out
+}
+
+/** every syncable record of a pad, keyed `n:` note / `d:` deck / `q:` quiz.
+ *  Stub notes have no body on this device and are left out (sync-records.ts
+ *  handles them separately). */
 export function buildRecords(d: PadData): Map<string, LocalRecord> {
   const out = new Map<string, LocalRecord>()
   for (const n of d.notes) {
+    if (n.stub) continue
     const json = JSON.stringify(n)
     out.set(noteKey(n.id), {
       key: noteKey(n.id),

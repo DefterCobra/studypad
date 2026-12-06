@@ -38,6 +38,7 @@ import {
   CommandSeparator,
 } from '@/components/ui/command'
 import { useNotepadStore } from '@/lib/notepad/store'
+import { noteText } from '@/lib/notepad/note-body'
 
 export interface PaletteActions {
   goHome: () => void
@@ -212,7 +213,7 @@ export function CommandPalette({ open, onOpenChange, actions }: CommandPalettePr
                 return (
                   <CommandItem
                     key={note.id}
-                    value={`note ${note.title} ${note.content.slice(0, 120)} ${chapter?.name ?? ''}`}
+                    value={`note ${note.title} ${noteText(note).slice(0, 120)} ${chapter?.name ?? ''}`}
                     onSelect={() => openNote(note.id)}
                     data-testid={`palette-note-${note.id}`}
                   >

@@ -110,8 +110,8 @@ export interface RecordCommit {
 
 export interface RecordBackend {
   getIndex(pad: string): Promise<RecordIndex | null>
-  /** chunk ids of a record, or null when it doesn't exist */
-  getRecordChunks(pad: string, key: string): Promise<string[] | null>
+  /** a record's chunk ids and content hash, or null when it doesn't exist */
+  getRecordChunks(pad: string, key: string): Promise<{ chunks: string[]; h: string } | null>
   /** missing ids are left out of the map */
   getChunks(ids: string[]): Promise<Map<string, string>>
   putChunks(chunks: { id: string; data: string }[]): Promise<void>
@@ -438,7 +438,9 @@ async function firebaseConnection(cfg: FirebaseConfig): Promise<Connection> {
     async getRecordChunks(pad, key) {
       try {
         const snap = await fs.getDoc(recDoc(await uid(), pad, key))
-        return snap.exists() ? ((snap.data() as { chunks: string[] }).chunks ?? []) : null
+        if (!snap.exists()) return null
+        const d = snap.data() as { chunks?: string[]; h?: string }
+        return { chunks: d.chunks ?? [], h: d.h ?? '' }
       } catch (e) {
         return raise(e)
       }

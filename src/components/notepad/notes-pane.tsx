@@ -62,6 +62,7 @@ import {
   type ExcerptSegment,
 } from '@/lib/notepad/constants'
 import { chapterDeck, chapterQuizList, sortNotes, useNotepadStore } from '@/lib/notepad/store'
+import { noteText } from '@/lib/notepad/note-body'
 import { usePrefsStore } from '@/lib/prefs'
 import { useArrange } from '@/hooks/use-arrange'
 import type { Flashcard, Note, Quiz } from '@/lib/notepad/types'
@@ -99,7 +100,7 @@ function ExcerptChip({ segment }: { segment: Extract<ExcerptSegment, { kind: 'ch
 
 /** Two-line note preview: readable text + named chips for special blocks */
 function NoteExcerpt({ note }: { note: Note }) {
-  const segments = useMemo(() => makeExcerptSegments(note.content), [note.content])
+  const segments = useMemo(() => makeExcerptSegments(noteText(note)), [note])
   if (segments.length === 0) {
     return (
       <p className="mt-1 line-clamp-2 text-[length:calc(var(--note-font-size)*0.8)] leading-5 text-muted-foreground">
@@ -215,7 +216,7 @@ export function NotesPane({ onBack, onOpenNote, onImportMd }: NotesPaneProps) {
     if (searching) {
       const q = searchQuery.trim().toLowerCase()
       return sortNotes(
-        notes.filter((n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)),
+        notes.filter((n) => n.title.toLowerCase().includes(q) || noteText(n).toLowerCase().includes(q)),
       )
     }
     if (!chapter) return []

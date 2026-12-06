@@ -72,6 +72,7 @@ import { useIsDesktop } from '@/hooks/use-media-query'
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset'
 import { BlockEditor, type BlockEditorHandle } from './block-editor'
 import { DeferredLoading, useDeferredSurface } from './deferred'
+import { NoteBodyGate } from './note-body-gate'
 import { rememberScroll, recallScroll } from '@/lib/notepad/scroll-memory'
 import { autoResize, type BlockType } from '@/lib/notepad/blocks'
 import { FORMULA_TEMPLATES, unwrapTemplate, type ImageAction } from './snippets'
@@ -290,6 +291,10 @@ export function EditorPane({
 
   const copyMarkdown = async () => {
     if (!note) return
+    if (note.stub) {
+      toast({ title: 'Still downloading', description: 'This note is still coming down from the cloud.' })
+      return
+    }
     try {
       await navigator.clipboard.writeText(`# ${note.title}\n\n${note.content}`)
       toast({ title: 'Copied', description: 'Note copied to clipboard as Markdown.' })
@@ -300,6 +305,10 @@ export function EditorPane({
 
   const downloadMarkdown = () => {
     if (!note) return
+    if (note.stub) {
+      toast({ title: 'Still downloading', description: 'This note is still coming down from the cloud.' })
+      return
+    }
     const blob = new Blob([`# ${note.title}\n\n${note.content}`], { type: 'text/markdown' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -875,7 +884,9 @@ export function EditorPane({
           (focusMode !== 'off' || reading) && 'mx-auto w-full max-w-3xl px-6',
         )}
       >
-        {reading ? (
+        {note.stub ? (
+          <NoteBodyGate note={note}>{() => null}</NoteBodyGate>
+        ) : reading ? (
           readingReady ? (
             <MarkdownPreview content={note.content} className="pb-8" />
           ) : (

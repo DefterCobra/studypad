@@ -26,6 +26,20 @@ export interface Note {
   order?: number
   createdAt: number
   updatedAt: number
+  /** V10.13 — per-note sync: the body is still in the cloud. `content` is ''
+   *  until it is downloaded (opening the note, or the background download). */
+  stub?: NoteStub
+}
+
+/** What a device knows about a note whose body it hasn't downloaded yet */
+export interface NoteStub {
+  /** cloud hash of the version this stub describes */
+  h: string
+  /** plain-text excerpt for lists and search */
+  x: string
+  /** noteMetaSig() when the stub was made — a difference means the user
+   *  pinned / renamed / moved the stub here, and sync must carry that over */
+  m: string
 }
 
 /** One side of a flashcard: markdown, same format as note content

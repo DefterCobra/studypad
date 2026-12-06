@@ -39,7 +39,10 @@ import {
   type RemotePad,
   type SyncBackend,
 } from './sync-backends'
-import { EMPTY_BASE, syncRecordsOnce, type RecordBase, type RecordIO } from './sync-records'
+import { EMPTY_BASE, fetchNoteBody, syncRecordsOnce, type RecordBase, type RecordIO } from './sync-records'
+import { materialize } from './record-chunks'
+import { ensureNoteBodies, hasStubs, setNoteBodyLoader } from './note-body'
+import type { Note } from './types'
 
 const REGISTRY_KEY = '_users'
 const SETTINGS_LS = 'studypad-sync-v1'
@@ -226,6 +229,12 @@ export type ConnectResult = { ok: true } | { ok: false; message: string }
  * existing session from an earlier sign-in is reused.
  */
 export async function connect(config: CloudConfig, creds: Credentials | null): Promise<ConnectResult> {
+  // V10.13: notes still in the cloud must come down before the connection changes
+  const saved = useSyncStore.getState().config
+  const sameFirebase = config.provider === 'firebase' && saved.provider === 'firebase' && JSON.stringify(config.firebase) === JSON.stringify(saved.firebase)
+  if (!sameFirebase && !(await stubsDownloaded())) {
+    return { ok: false, message: STUBS_BLOCK }
+  }
   patch({ status: 'syncing', message: 'Connecting…' })
   try {
     if (!isConfigured(config)) throw new Error('Fill in the connection settings first.')
@@ -266,6 +275,10 @@ export async function connect(config: CloudConfig, creds: Credentials | null): P
 export async function setCloudEnabled(on: boolean): Promise<boolean> {
   const { config } = useSyncStore.getState()
   if (!on) {
+    if (!(await stubsDownloaded())) {
+      patch({ status: 'error', message: STUBS_BLOCK })
+      return false
+    }
     saveSettings(false, config)
     patch({ enabled: false, status: 'off', message: '', conflict: null, lastSyncedAt: null, epoch: useSyncStore.getState().epoch + 1 })
     return true
@@ -278,6 +291,10 @@ export async function setCloudEnabled(on: boolean): Promise<boolean> {
 /** switch off and sign out of the provider (settings stay, password is never stored) */
 export async function disconnect(): Promise<void> {
   const { config } = useSyncStore.getState()
+  if (!(await stubsDownloaded())) {
+    patch({ status: 'error', message: STUBS_BLOCK })
+    return
+  }
   try {
     const conn = await openConnection(config)
     await conn.auth?.signOut()
@@ -359,6 +376,9 @@ async function applyRemote(userId: string, remote: RemotePad): Promise<void> {
 async function pushPad(userId: string, baseRev: number): Promise<void> {
   const raw = await readPersistedFor(userId)
   if (raw == null) return
+  // V10.13: never upload a whole-pad snapshot with body-less notes in it
+  // (a note's own text can't contain this: JSON escapes its quotes)
+  if (raw.includes('"stub":{"h"')) throw new Error('Some notes are still downloading — try again in a moment.')
   const hash = hashOf(raw)
   const res = await (await backend()).put(userId, baseRev, raw)
   if (!res.ok) {
@@ -478,15 +498,18 @@ function reconcileRecords(userId: string, initial: boolean): Promise<void> {
         saveBase: (b) => writePersistedFor(userId, JSON.stringify(b), RECORD_BASE_NAME),
         pristine: initial && !hasStoredData(),
         newId,
+        lazyNotes: true,
       }
       const res = await syncRecordsOnce(rb, userId, io)
       if (res.kind === 'cloud-dropped') {
         // another device switched per-note sync off: go back to the snapshot
+        await fillStubsFromSnapshot(userId)
         await writePersistedFor(userId, '', RECORD_BASE_NAME)
         saveSettings(true, s.config, false)
         patch({ records: false, status: 'idle', message: 'Per-note sync was switched off on another device.', epoch: useSyncStore.getState().epoch + 1 })
         return
       }
+      if (hasStubs(useNotepadStore.getState().notes)) void downloadInBackground(userId)
       patch({
         status: 'synced',
         lastSyncedAt: Date.now(),
@@ -498,6 +521,98 @@ function reconcileRecords(userId: string, initial: boolean): Promise<void> {
       fail(e)
     }
   })
+}
+
+// ---------- lazy note bodies (V10.13) ----------
+
+const STUBS_BLOCK = 'Some notes are still only in the cloud — connect to the internet so they can download first.'
+
+/** every stub of the open pad downloaded (or none to begin with) */
+async function stubsDownloaded(): Promise<boolean> {
+  if (!hasStubs(useNotepadStore.getState().notes)) return true
+  return ensureNoteBodies()
+}
+
+const inflight = new Map<string, Promise<void>>()
+
+/** download these stubs' bodies into the open pad (registered with note-body.ts) */
+async function loadBodies(ids: string[]): Promise<void> {
+  const s = useSyncStore.getState()
+  if (!recordsActive()) throw new Error('Per-note sync is off.')
+  const userId = getActiveUserId()
+  const rb = (await openConnection(s.config)).records
+  if (!rb) throw new Error('Per-note sync needs Firebase.')
+  const loadOne = async (id: string) => {
+    const body = await fetchNoteBody(rb, userId, id)
+    if (!body || getActiveUserId() !== userId) return // gone from the cloud: the next sync round drops the stub
+    const cur = useNotepadStore.getState().notes.find((n) => n.id === id)
+    if (!cur?.stub) return
+    const full = materialize(cur, body)
+    // the plain cloud version is no local edit — don't schedule an upload for it
+    applying = full === body
+    try {
+      useNotepadStore.setState((st) => ({ notes: st.notes.map((n) => (n.id === id && n.stub ? full : n)) }))
+    } finally {
+      applying = false
+    }
+  }
+  const results = await Promise.allSettled(
+    ids.map((id) => {
+      let p = inflight.get(id)
+      if (!p) {
+        p = loadOne(id).finally(() => inflight.delete(id))
+        inflight.set(id, p)
+      }
+      return p
+    }),
+  )
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+  if (failed) throw failed.reason
+}
+setNoteBodyLoader(loadBodies)
+
+let backgroundRunning = false
+/** fetch the remaining stubs a few at a time — open tabs first */
+async function downloadInBackground(userId: string): Promise<void> {
+  if (backgroundRunning) return
+  backgroundRunning = true
+  try {
+    for (;;) {
+      if (!recordsActive() || getActiveUserId() !== userId) return
+      const st = useNotepadStore.getState()
+      const open = new Set([st.selectedNoteId, ...st.openNoteIds])
+      const stubs = st.notes.filter((n) => n.stub).sort((a, b) => Number(open.has(b.id)) - Number(open.has(a.id)))
+      if (stubs.length === 0) return
+      const batch = stubs.slice(0, 4).map((n) => n.id)
+      if (!(await ensureNoteBodies(batch))) return // offline — the next sync round starts over
+      await new Promise((r) => setTimeout(r, 150))
+    }
+  } finally {
+    backgroundRunning = false
+  }
+}
+
+/** the record layer vanished (switched off elsewhere): take stub bodies from the snapshot */
+async function fillStubsFromSnapshot(userId: string): Promise<void> {
+  const stubs = useNotepadStore.getState().notes.filter((n) => n.stub)
+  if (stubs.length === 0) return
+  let fromSnap = new Map<string, Note>()
+  try {
+    const snap = await getRemote(userId)
+    const parsed = snap ? (JSON.parse(snap.data) as { state?: { notes?: Note[] } }) : null
+    fromSnap = new Map((parsed?.state?.notes ?? []).filter((n) => !n.stub).map((n) => [n.id, n]))
+  } catch {
+    // unreachable — handled below like a missing note
+  }
+  useNotepadStore.setState((st) => ({
+    notes: st.notes.map((n) => {
+      if (!n.stub) return n
+      const body = fromSnap.get(n.id)
+      if (body) return materialize(n, body)
+      const { stub, ...rest } = n
+      return { ...rest, content: stub.x, title: `${n.title || 'Untitled'} (body unavailable)` }
+    }),
+  }))
 }
 
 /**
@@ -525,6 +640,7 @@ export async function setRecordMode(on: boolean): Promise<{ ok: true } | { ok: f
     const done = useSyncStore.getState()
     return done.status === 'synced' ? { ok: true } : { ok: false, message: done.message || 'First per-note upload failed — it will retry.' }
   }
+  if (!(await ensureNoteBodies())) return { ok: false, message: STUBS_BLOCK }
   await reconcileRecords(userId, false)
   const after = useSyncStore.getState()
   if (after.status !== 'synced') return { ok: false, message: 'Could not sync every note first — check the connection and try again.' }
