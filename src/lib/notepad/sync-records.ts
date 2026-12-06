@@ -72,7 +72,17 @@ export interface RecordIO {
 }
 
 export type RecordSyncResult =
-  | { kind: 'ok'; pulled: number; pushed: number; conflicts: number }
+  | {
+      kind: 'ok'
+      pulled: number
+      pushed: number
+      conflicts: number
+      /** records (and the structure) this device changed that the cloud doesn't have yet —
+       *  0 unless something was edited while this round ran */
+      unsynced: number
+      /** the agreed state after this round — what the note cache checks "synced" against */
+      base: RecordBase
+    }
   /** this device synced records before, but the cloud's record layer is gone
    *  (another device switched per-note sync off) */
   | { kind: 'cloud-dropped' }
@@ -406,5 +416,7 @@ async function round(rb: RecordBackend, pad: string, io: RecordIO): Promise<Reco
   }
   if (committed && committed.structureHash !== s2Hash) nextBase.structure = base.structure
   await io.saveBase(nextBase)
-  return { kind: 'ok', pulled, pushed: puts.length + dels.length, conflicts }
+  let unsynced = nextBase.structure === s2 ? 0 : 1
+  for (const [key, rec] of L2) if (nextBase.records[key]?.h !== rec.hash) unsynced++
+  return { kind: 'ok', pulled, pushed: puts.length + dels.length, conflicts, unsynced, base: nextBase }
 }

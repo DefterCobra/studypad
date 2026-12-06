@@ -261,6 +261,21 @@ function SyncBody() {
   const message = useSyncStore((s) => s.message);
   const lastSyncedAt = useSyncStore((s) => s.lastSyncedAt);
   const conflict = useSyncStore((s) => s.conflict);
+  const unsynced = useSyncStore((s) => s.unsynced);
+  const retryAt = useSyncStore((s) => s.retryAt);
+  // V10.14: what's waiting in the upload queue, and when the next retry runs
+  const queueNote = (() => {
+    const parts: string[] = [];
+    if (unsynced > 0)
+      parts.push(
+        `${unsynced} change${unsynced === 1 ? "" : "s"} saved here, waiting to upload`,
+      );
+    if (retryAt)
+      parts.push(
+        `retrying at ${new Date(retryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`,
+      );
+    return parts.length ? ` · ${parts.join(" · ")}` : "";
+  })();
 
   const [draft, setDraft] = useState<CloudConfig>(saved);
   const [email, setEmail] = useState("");
@@ -311,12 +326,12 @@ function SyncBody() {
       case "offline":
         return {
           icon: <CloudOff className="h-4 w-4 text-amber-500" />,
-          text: message,
+          text: `${message}${queueNote}`,
         };
       case "error":
         return {
           icon: <AlertTriangle className="h-4 w-4 text-destructive" />,
-          text: message,
+          text: `${message}${queueNote}`,
         };
       case "conflict":
         return {

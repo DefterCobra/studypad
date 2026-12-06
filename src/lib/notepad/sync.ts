@@ -42,6 +42,7 @@ import {
 import { EMPTY_BASE, fetchNoteBody, syncRecordsOnce, type RecordBase, type RecordIO } from './sync-records'
 import { materialize } from './record-chunks'
 import { ensureNoteBodies, hasStubs, setNoteBodyLoader } from './note-body'
+import { DEFAULT_CACHE_LIMITS, planEviction, toStub, type CacheLimits } from './note-cache'
 import type { Note } from './types'
 
 const REGISTRY_KEY = '_users'
@@ -72,15 +73,23 @@ interface SyncState {
   conflict: { userId: string; remote: RemotePad } | null
   /** V10.12 — Firebase per-note sync instead of the whole-pad snapshot */
   records: boolean
+  /** V10.14 — per-note sync keeps every note body on this device (false: only
+   *  the recently opened ones, see note-cache.ts; switch lands in V10.15) */
+  cacheAll: boolean
+  /** V10.14 — changes saved on this device that the cloud doesn't have yet
+   *  (an edit waiting for its upload, or one whose upload failed) */
+  unsynced: number
+  /** V10.14 — when the next automatic retry runs after a failed sync (ms), else null */
+  retryAt: number | null
   dialogOpen: boolean
   setDialogOpen: (open: boolean) => void
 }
 
-function loadSettings(): { enabled: boolean; config: CloudConfig; records: boolean } {
+function loadSettings(): { enabled: boolean; config: CloudConfig; records: boolean; cacheAll: boolean } {
   try {
     const raw = window.localStorage.getItem(SETTINGS_LS)
     if (raw) {
-      const p = JSON.parse(raw) as Partial<CloudConfig> & { enabled?: unknown; token?: unknown; records?: unknown }
+      const p = JSON.parse(raw) as Partial<CloudConfig> & { enabled?: unknown; token?: unknown; records?: unknown; cacheAll?: unknown }
       const config: CloudConfig = {
         provider: p.provider === 'server' || p.provider === 'firebase' || p.provider === 'supabase' ? p.provider : 'server',
         // pre-V9 settings stored just the server token
@@ -88,17 +97,18 @@ function loadSettings(): { enabled: boolean; config: CloudConfig; records: boole
         supabase: { ...EMPTY_CONFIG.supabase, ...(p.supabase ?? {}) },
         firebase: { ...EMPTY_CONFIG.firebase, ...(p.firebase ?? {}) },
       }
-      return { enabled: p.enabled === true, config, records: p.records === true }
+      return { enabled: p.enabled === true, config, records: p.records === true, cacheAll: p.cacheAll !== false }
     }
   } catch {
     // fall through
   }
-  return { enabled: false, config: EMPTY_CONFIG, records: false }
+  return { enabled: false, config: EMPTY_CONFIG, records: false, cacheAll: true }
 }
 
 function saveSettings(enabled: boolean, config: CloudConfig, records = useSyncStore.getState().records): void {
   try {
-    window.localStorage.setItem(SETTINGS_LS, JSON.stringify({ enabled, ...config, records }))
+    const { cacheAll } = useSyncStore.getState()
+    window.localStorage.setItem(SETTINGS_LS, JSON.stringify({ enabled, ...config, records, cacheAll }))
   } catch {
     // session-only
   }
@@ -115,6 +125,9 @@ export const useSyncStore = create<SyncState>()((set) => ({
   lastSyncedAt: null,
   conflict: null,
   records: false,
+  cacheAll: true,
+  unsynced: 0,
+  retryAt: null,
   dialogOpen: false,
   setDialogOpen: (dialogOpen) => set({ dialogOpen }),
 }))
@@ -170,7 +183,11 @@ async function backend(): Promise<SyncBackend> {
 
 const getRemote = async (key: string): Promise<RemotePad | null> => (await backend()).get(key)
 
+/** V10.14 — the last failure is worth retrying on a timer (not a sign-in problem) */
+let retryable = false
+
 function fail(e: unknown): void {
+  retryable = !(e instanceof AuthError)
   if (e instanceof AuthError) {
     patch({ status: 'error', message: e.message })
   } else if (e instanceof TypeError) {
@@ -199,9 +216,9 @@ export async function probeAvailability(): Promise<boolean> {
 }
 
 export function initSyncSettings(): void {
-  const { enabled, config, records } = loadSettings()
+  const { enabled, config, records, cacheAll } = loadSettings()
   const on = enabled && isConfigured(config)
-  patch({ enabled: on, config, records, status: on ? 'idle' : 'off' })
+  patch({ enabled: on, config, records, cacheAll, status: on ? 'idle' : 'off' })
   if (on && config.provider !== 'server') void refreshAccount()
 }
 
@@ -439,7 +456,7 @@ function reconcile(userId: string, initial: boolean): Promise<void> {
       }
       if (useSyncStore.getState().status === 'conflict') return
       await settleBackup(userId)
-      patch({ status: 'synced', lastSyncedAt: Date.now(), message: '' })
+      patch({ status: 'synced', lastSyncedAt: Date.now(), message: '', unsynced: 0 })
     } catch (e) {
       fail(e)
     }
@@ -509,8 +526,13 @@ function reconcileRecords(userId: string, initial: boolean): Promise<void> {
         patch({ records: false, status: 'idle', message: 'Per-note sync was switched off on another device.', epoch: useSyncStore.getState().epoch + 1 })
         return
       }
-      if (hasStubs(useNotepadStore.getState().notes)) void downloadInBackground(userId)
+      if (useSyncStore.getState().cacheAll) {
+        if (hasStubs(useNotepadStore.getState().notes)) void downloadInBackground(userId)
+      } else {
+        evictNotes(userId, res.base.records)
+      }
       patch({
+        unsynced: res.unsynced,
         status: 'synced',
         lastSyncedAt: Date.now(),
         message: res.conflicts
@@ -589,6 +611,58 @@ async function downloadInBackground(userId: string): Promise<void> {
     }
   } finally {
     backgroundRunning = false
+  }
+}
+
+// ---------- note cache (V10.14) ----------
+
+const lruKey = (id: string) => `studypad-note-lru-${id}`
+const LRU_MAX = 500
+
+function getLastUsed(userId: string): Record<string, number> {
+  try {
+    const v = JSON.parse(lsGet(lruKey(userId)) ?? '{}') as unknown
+    return v && typeof v === 'object' ? (v as Record<string, number>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** remember when a note was opened (drives which bodies the cache keeps) */
+function touchNote(userId: string, noteId: string): void {
+  const map = getLastUsed(userId)
+  map[noteId] = Date.now()
+  const entries = Object.entries(map)
+  const trimmed = entries.length > LRU_MAX ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, LRU_MAX)) : map
+  lsSet(lruKey(userId), JSON.stringify(trimmed))
+}
+
+let cacheLimits: CacheLimits = DEFAULT_CACHE_LIMITS
+/** V10.15 settings hook — the defaults are 30 notes / ~50 MB */
+export function setCacheLimits(limits: CacheLimits): void {
+  cacheLimits = limits
+}
+
+/** turn bodies the cache doesn't keep back into stubs (only notes already safe in the cloud) */
+function evictNotes(userId: string, agreed: RecordBase['records']): void {
+  if (getActiveUserId() !== userId) return
+  const st = useNotepadStore.getState()
+  const keep = new Set([st.selectedNoteId, ...st.openNoteIds].filter((x): x is string => !!x))
+  const evict = new Set(
+    planEviction({
+      notes: st.notes,
+      keep,
+      syncedHash: (id) => agreed[`n:${id}`]?.h,
+      lastUsed: getLastUsed(userId),
+      limits: cacheLimits,
+    }),
+  )
+  if (evict.size === 0) return
+  applying = true // a stub is the same note as far as the cloud is concerned — nothing to upload
+  try {
+    useNotepadStore.setState((s) => ({ notes: s.notes.map((n) => (evict.has(n.id) && !n.stub ? toStub(n) : n)) }))
+  } finally {
+    applying = false
   }
 }
 
@@ -709,14 +783,44 @@ export function startPadSync(userId: string): () => void {
         await pushPad(userId, getRev(userId))
         if (useSyncStore.getState().status === 'conflict') return
         await settleBackup(userId)
-        patch({ status: 'synced', lastSyncedAt: Date.now(), message: '' })
+        patch({ status: 'synced', lastSyncedAt: Date.now(), message: '', unsynced: 0 })
       } catch (e) {
         fail(e)
       }
     })
   }
 
+  // V10.14: failed syncs retry on their own — 5 s, 15 s, 1 min, then every 5 min
+  const BACKOFF_MS = [5_000, 15_000, 60_000, 300_000]
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retries = 0
+  const unsubscribeStatus = useSyncStore.subscribe((s, prev) => {
+    if (s.status === prev.status) return
+    if (s.status === 'synced') {
+      retries = 0
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      if (s.retryAt) patch({ retryAt: null })
+      return
+    }
+    if ((s.status === 'offline' || s.status === 'error') && retryable && s.enabled && !retryTimer) {
+      const delay = BACKOFF_MS[Math.min(retries, BACKOFF_MS.length - 1)]
+      retries++
+      patch({ retryAt: Date.now() + delay })
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        patch({ retryAt: null })
+        if (getActiveUserId() === userId) void reconcile(userId, false)
+      }, delay)
+    }
+  })
+
+  if (useNotepadStore.getState().selectedNoteId) touchNote(userId, useNotepadStore.getState().selectedNoteId!)
+
   const unsubscribe = useNotepadStore.subscribe((s, prev) => {
+    if (getActiveUserId() === userId && s.selectedNoteId && s.selectedNoteId !== prev.selectedNoteId) {
+      touchNote(userId, s.selectedNoteId)
+    }
     if (applying || getActiveUserId() !== userId) return // our own pull, or a user switch in progress
     if (
       s.notes === prev.notes &&
@@ -728,6 +832,8 @@ export function startPadSync(userId: string): () => void {
       return
     }
     if (!useSyncStore.getState().enabled) return
+    // saved on the device already (IndexedDB) — now queued for upload
+    if (useSyncStore.getState().unsynced === 0) patch({ unsynced: 1 })
     if (timer) clearTimeout(timer)
     timer = setTimeout(pending, PUSH_DEBOUNCE_MS)
   })
@@ -740,6 +846,9 @@ export function startPadSync(userId: string): () => void {
 
   return () => {
     unsubscribe()
+    unsubscribeStatus()
+    if (retryTimer) clearTimeout(retryTimer)
+    if (useSyncStore.getState().retryAt) patch({ retryAt: null })
     document.removeEventListener('visibilitychange', onWake)
     window.removeEventListener('online', onWake)
     if (timer) {
