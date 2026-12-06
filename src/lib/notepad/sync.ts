@@ -666,6 +666,38 @@ function evictNotes(userId: string, agreed: RecordBase['records']): void {
   }
 }
 
+/**
+ * V10.15 — Settings → Cloud save → "Cache notes on device".
+ * On: every note body is downloaded and kept here (works fully offline).
+ * Off: only recently opened notes stay (note-cache.ts) — refused unless
+ * everything is synced first, so nothing that exists only here is dropped.
+ */
+export async function setCacheAll(on: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
+  const s = useSyncStore.getState()
+  if (s.cacheAll === on) return { ok: true }
+  if (on) {
+    patch({ cacheAll: true })
+    saveSettings(s.enabled, s.config)
+    const done = await ensureNoteBodies()
+    if (!done) {
+      void downloadInBackground(getActiveUserId()) // keeps going once the connection is back
+      return { ok: false, message: 'Some notes could not download yet — they will keep downloading in the background.' }
+    }
+    return { ok: true }
+  }
+  if (!recordsActive()) return { ok: false, message: 'Turn on per-note sync first.' }
+  const userId = getActiveUserId()
+  await reconcileRecords(userId, false)
+  const after = useSyncStore.getState()
+  if (after.status !== 'synced' || after.unsynced > 0) {
+    return { ok: false, message: 'Not everything is synced yet — connect to the internet and try again, so no note exists only on this device.' }
+  }
+  patch({ cacheAll: false })
+  saveSettings(after.enabled, after.config)
+  evictNotes(userId, (await loadRecordBase(userId)).records)
+  return { ok: true }
+}
+
 /** the record layer vanished (switched off elsewhere): take stub bodies from the snapshot */
 async function fillStubsFromSnapshot(userId: string): Promise<void> {
   const stubs = useNotepadStore.getState().notes.filter((n) => n.stub)

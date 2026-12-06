@@ -9,16 +9,21 @@
  *    pre-sync backup (restore / delete).
  */
 import { useEffect, useMemo, useState } from 'react'
-import { HardDrive, Layers, Loader2 } from 'lucide-react'
+import { Download, HardDrive, Layers, Loader2 } from 'lucide-react'
+import { downloadFullBackup } from '@/lib/notepad/backup-export'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { useNotepadStore } from '@/lib/notepad/store'
 import { computeStorageStats } from '@/lib/notepad/storage-stats'
-import { formatBytes } from '@/lib/notepad/image'
+import { formatBytes as formatSize } from '@/lib/notepad/image'
+
+/** the shared formatter never goes below 1 KB — an empty total should say so */
+const formatBytes = (n: number) => (n === 0 ? '0 KB' : formatSize(n))
 import {
   deletePresyncBackup,
   presyncBackupSize,
   restorePresyncBackup,
+  setCacheAll,
   setRecordMode,
   useSyncStore,
 } from '@/lib/notepad/sync'
@@ -36,6 +41,7 @@ export function CloudStorageSection() {
   const enabled = useSyncStore((s) => s.enabled)
   const provider = useSyncStore((s) => s.config.provider)
   const records = useSyncStore((s) => s.records)
+  const cacheAll = useSyncStore((s) => s.cacheAll)
   const syncing = useSyncStore((s) => s.status === 'syncing')
   const syncMessage = useSyncStore((s) => s.message)
 
@@ -51,6 +57,7 @@ export function CloudStorageSection() {
 
   const [backup, setBackup] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [cacheBusy, setCacheBusy] = useState(false)
   const [note, setNote] = useState('')
   useEffect(() => {
     let live = true
@@ -59,6 +66,22 @@ export function CloudStorageSection() {
       live = false
     }
   }, [notes])
+
+  const toggleCache = async (on: boolean) => {
+    setCacheBusy(true)
+    setNote(on ? 'Downloading every note…' : 'Syncing first…')
+    const r = await setCacheAll(on)
+    setCacheBusy(false)
+    setNote(r.ok ? '' : r.message)
+  }
+
+  const downloadAll = async () => {
+    setCacheBusy(true)
+    setNote('Downloading every note…')
+    const r = await downloadFullBackup()
+    setCacheBusy(false)
+    setNote(r.ok ? `Backup saved: ${r.notes} notes, ${r.flashcards} flashcards, ${r.quizzes} quizzes.` : 'Some notes could not be downloaded — check your connection and try again.')
+  }
 
   const toggleRecords = async (on: boolean) => {
     setBusy(true)
@@ -108,6 +131,50 @@ export function CloudStorageSection() {
               Turn this on for every device that uses this pad — devices follow automatically when they next open it.
             </p>
           )}
+
+          {records && (
+            <>
+              {/* V10.15 — cloud mode: keep only recently opened notes on this device */}
+              <div className="mt-2 flex items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-medium">
+                    <HardDrive className="h-4 w-4" /> Cache notes on device
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {cacheAll
+                      ? 'Every note is kept here, so the whole pad works offline.'
+                      : 'Only the 30 most recently opened notes are kept here; others download when you open them.'}
+                  </p>
+                </div>
+                {cacheBusy ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <Switch
+                    checked={cacheAll}
+                    disabled={syncing || busy}
+                    onCheckedChange={(on) => void toggleCache(on)}
+                    aria-label="Cache notes on device"
+                    data-testid="cache-notes-switch"
+                  />
+                )}
+              </div>
+              {!cacheAll && (
+                <p className="mt-1.5 text-[11px] text-muted-foreground/80">
+                  Saves space, not data: a note full of images still downloads in full when opened.
+                </p>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 w-full gap-1.5"
+                disabled={cacheBusy}
+                onClick={() => void downloadAll()}
+                data-testid="download-all-notes"
+              >
+                <Download className="h-4 w-4" /> Download all notes (backup .json)
+              </Button>
+            </>
+          )}
         </section>
       )}
 
@@ -130,7 +197,7 @@ export function CloudStorageSection() {
           {stats.cloudOnly > 0 && (
             <Row
               label="Still in the cloud"
-              value={`${stats.cloudOnly} note${stats.cloudOnly === 1 ? '' : 's'} · downloading`}
+              value={`${stats.cloudOnly} note${stats.cloudOnly === 1 ? '' : 's'}${cacheAll ? ' · downloading' : ''}`}
               testId="storage-cloud-only"
             />
           )}

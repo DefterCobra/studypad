@@ -47,7 +47,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { useNotepadStore, useSelectedNote, resetPadToSeeds } from '@/lib/notepad/store'
-import { ensureNoteBodies } from '@/lib/notepad/note-body'
+import { downloadFullBackup } from '@/lib/notepad/backup-export'
 import { hasStoredData } from '@/lib/notepad/idb-storage'
 import { getLastOpenNote, setLastOpenNote } from '@/lib/notepad/last-note'
 import { setActiveUserId } from '@/lib/notepad/active-user'
@@ -329,8 +329,9 @@ function NotepadWorkspace({
   const { toast } = useToast()
 
   const handleExport = async () => {
-    // V10.13: a backup must hold every body — download notes still in the cloud first
-    if (!(await ensureNoteBodies())) {
+    // V10.13/15: notes still in the cloud are downloaded first (backup-export.ts)
+    const r = await downloadFullBackup()
+    if (!r.ok) {
       toast({
         title: 'Some notes are still in the cloud',
         description: 'They could not be downloaded, so the backup would be incomplete. Check your connection and try again.',
@@ -338,26 +339,9 @@ function NotepadWorkspace({
       })
       return
     }
-    const state = useNotepadStore.getState()
-    const backup: NotepadBackup = {
-      subjects: state.subjects,
-      chapters: state.chapters,
-      notes: state.notes,
-      flashcards: state.flashcards,
-      quizzes: state.quizzes,
-      exportedAt: new Date().toISOString(),
-      version: 1,
-    }
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `studypad-backup-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(url)
     toast({
       title: 'Backup downloaded',
-      description: `${state.notes.length} notes, ${state.flashcards.length} flashcards and ${state.quizzes.length} quizzes exported as JSON.`,
+      description: `${r.notes} notes, ${r.flashcards} flashcards and ${r.quizzes} quizzes exported as JSON.`,
     })
   }
 
