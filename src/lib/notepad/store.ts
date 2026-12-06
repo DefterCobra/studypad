@@ -198,6 +198,9 @@ export interface NotepadStore extends SelectionInput {
   reorderCards: (chapterId: string, orderedIds: string[]) => void
 
   importData: (backup: NotepadBackup) => void
+  /** V10.12 — per-note cloud sync swaps in merged data; unlike importData the
+   *  search box and session state are left alone */
+  replaceData: (data: Pick<NotepadBackup, 'subjects' | 'chapters' | 'notes'> & { flashcards: Flashcard[]; quizzes: Quiz[] }) => void
   /** append imported subjects/chapters/notes in one transaction — unlike
    *  addNote/addChapter it never changes the selection or opens tabs
    *  (a 30-note import shouldn't teleport the user or open 30 tabs);
@@ -773,6 +776,16 @@ export const useNotepadStore = create<NotepadStore>()(
             }),
           }
         }),
+
+      replaceData: ({ subjects, chapters, notes, flashcards, quizzes }) =>
+        set((s) => ({
+          subjects,
+          chapters,
+          notes,
+          flashcards,
+          quizzes,
+          ...normalizeSelection({ ...s, subjects, chapters, notes, flashcards, quizzes }),
+        })),
 
       importNotes: (input) => {
         const subjectIds: Record<string, string> = {}

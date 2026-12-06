@@ -31,6 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { isConfigured } from '@/lib/notepad/sync-backends'
 import { setCloudEnabled, useSyncStore } from '@/lib/notepad/sync'
+import { CloudStorageSection } from '@/components/notepad/cloud-storage-section'
 import { cn } from '@/lib/utils'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { FONT_OPTIONS, SIZE_OPTIONS, useAnimationsEnabled, usePrefsStore, useLowMemoryMode, type FontOption, type TabMode, type PerfMode, type HomeBatch } from '@/lib/prefs'
@@ -287,6 +288,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       <Button variant="outline" size="sm" className="mt-2 w-full" onClick={openCloud} data-testid="cloud-save-configure">
         {isConfigured(cloudConfig) ? 'Update connection…' : 'Add connection…'}
       </Button>
+      <CloudStorageSection />
     </section>
   )
 

@@ -67,6 +67,59 @@ export interface Connection {
   backend: SyncBackend
   /** null for the self-hosted server (token only) */
   auth: CloudAuth | null
+  /** V10.12 — per-note records beside the snapshot (Firebase only) */
+  records?: RecordBackend
+}
+
+// ---------------------------------------------------- per-note records (V10.12)
+
+/** one record's entry in the pad's index document */
+export interface RecordIndexEntry {
+  /** content hash of the record's JSON */
+  h: string
+  /** bumps on every write of this record */
+  v: number
+  /** titles, dates, excerpt — see RecordMeta in record-chunks.ts */
+  m: import('./record-chunks').RecordMeta
+}
+
+export interface RecordIndex {
+  rev: number
+  updatedAt: number
+  /** subjects + chapters, as JSON */
+  structure: string
+  structureHash: string
+  records: Record<string, RecordIndexEntry>
+}
+
+export interface RecordPut {
+  key: string
+  entry: Omit<RecordIndexEntry, 'v'>
+  /** chunk doc ids, in order */
+  chunks: string[]
+}
+
+export interface RecordCommit {
+  /** each touched record must still have this hash in the cloud (null = absent) */
+  expect: Record<string, string | null>
+  /** structure must still have this hash (undefined = don't check / don't write) */
+  structure?: { expect: string | null; json: string; hash: string }
+  puts: RecordPut[]
+  dels: string[]
+}
+
+export interface RecordBackend {
+  getIndex(pad: string): Promise<RecordIndex | null>
+  /** chunk ids of a record, or null when it doesn't exist */
+  getRecordChunks(pad: string, key: string): Promise<string[] | null>
+  /** missing ids are left out of the map */
+  getChunks(ids: string[]): Promise<Map<string, string>>
+  putChunks(chunks: { id: string; data: string }[]): Promise<void>
+  /** compare-and-set over the index: false = the cloud moved on, re-read and retry */
+  commit(pad: string, c: RecordCommit): Promise<RecordIndex | false>
+  deleteDocs(ids: string[]): Promise<void>
+  /** remove the whole record layer of a pad (index, records, chunks) — the snapshot stays */
+  dropAll(pad: string): Promise<void>
 }
 
 export class AuthError extends Error {}
@@ -361,6 +414,131 @@ async function firebaseConnection(cfg: FirebaseConfig): Promise<Connection> {
     },
   }
 
+  // ---- V10.12 record layer: lives in the same `pads` collection (so the
+  // published security rules keep working) under distinct id prefixes:
+  //   {pad}~idx            index — structure + one small entry per record
+  //   {pad}~r~{key}        a record's ordered chunk list
+  //   {pad}~t~{key}~{hash} a text chunk (scoped to its record)
+  //   {pad}~i~{hash}       an image chunk (shared across the pad)
+  const idxDoc = (u: string, pad: string) => padDoc(u, `${pad}~idx`)
+  const recDoc = (u: string, pad: string, key: string) => padDoc(u, `${pad}~r~${key}`)
+  /** Firestore caps a document at 1 MiB — leave room for field names */
+  const INDEX_MAX_BYTES = 900_000
+  const CHUNK_BATCH_BYTES = 3_000_000
+
+  const records: RecordBackend = {
+    async getIndex(pad) {
+      try {
+        const snap = await fs.getDoc(idxDoc(await uid(), pad))
+        return snap.exists() ? (snap.data() as RecordIndex) : null
+      } catch (e) {
+        return raise(e)
+      }
+    },
+    async getRecordChunks(pad, key) {
+      try {
+        const snap = await fs.getDoc(recDoc(await uid(), pad, key))
+        return snap.exists() ? ((snap.data() as { chunks: string[] }).chunks ?? []) : null
+      } catch (e) {
+        return raise(e)
+      }
+    },
+    async getChunks(ids) {
+      try {
+        const u = await uid()
+        const out = new Map<string, string>()
+        const unique = [...new Set(ids)]
+        for (let i = 0; i < unique.length; i += 20) {
+          const snaps = await Promise.all(unique.slice(i, i + 20).map((id) => fs.getDoc(padDoc(u, id))))
+          snaps.forEach((s, j) => {
+            if (s.exists()) out.set(unique[i + j], (s.data() as { part: string }).part)
+          })
+        }
+        return out
+      } catch (e) {
+        return raise(e)
+      }
+    },
+    async putChunks(chunks) {
+      try {
+        const u = await uid()
+        let batch = fs.writeBatch(db)
+        let bytes = 0
+        let ops = 0
+        for (const c of chunks) {
+          if (ops > 0 && (bytes + c.data.length > CHUNK_BATCH_BYTES || ops >= 400)) {
+            await batch.commit()
+            batch = fs.writeBatch(db)
+            bytes = 0
+            ops = 0
+          }
+          batch.set(padDoc(u, c.id), { part: c.data })
+          bytes += c.data.length
+          ops++
+        }
+        if (ops > 0) await batch.commit()
+      } catch (e) {
+        raise(e)
+      }
+    },
+    async commit(pad, c) {
+      try {
+        const u = await uid()
+        return await fs.runTransaction(db, async (tx) => {
+          const snap = await tx.get(idxDoc(u, pad))
+          const cur: RecordIndex | null = snap.exists() ? (snap.data() as RecordIndex) : null
+          for (const [key, want] of Object.entries(c.expect)) {
+            if ((cur?.records[key]?.h ?? null) !== want) return false
+          }
+          if (c.structure && (cur?.structureHash ?? null) !== c.structure.expect) return false
+          const next: RecordIndex = {
+            rev: (cur?.rev ?? 0) + 1,
+            updatedAt: Date.now(),
+            structure: c.structure?.json ?? cur?.structure ?? '{}',
+            structureHash: c.structure?.hash ?? cur?.structureHash ?? '',
+            records: { ...(cur?.records ?? {}) },
+          }
+          for (const key of c.dels) delete next.records[key]
+          for (const p of c.puts) next.records[p.key] = { ...p.entry, v: (cur?.records[p.key]?.v ?? 0) + 1 }
+          if (JSON.stringify(next).length > INDEX_MAX_BYTES) {
+            throw new Error('The cloud index is full (too many notes for one Firestore document).')
+          }
+          for (const key of c.dels) tx.delete(recDoc(u, pad, key))
+          for (const p of c.puts) tx.set(recDoc(u, pad, p.key), { chunks: p.chunks, h: p.entry.h })
+          tx.set(idxDoc(u, pad), next)
+          return next
+        })
+      } catch (e) {
+        return raise(e)
+      }
+    },
+    async deleteDocs(ids) {
+      const u = await uid()
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = fs.writeBatch(db)
+        for (const id of ids.slice(i, i + 400)) batch.delete(padDoc(u, id))
+        await batch.commit().catch(() => {}) // best effort — orphans only cost storage
+      }
+    },
+    async dropAll(pad) {
+      try {
+        const u = await uid()
+        const col = fs.collection(db, 'studypad', u, 'pads')
+        const ids: string[] = []
+        for (const prefix of [`${pad}~r~`, `${pad}~t~`, `${pad}~i~`]) {
+          const snap = await fs.getDocs(
+            fs.query(col, fs.where(fs.documentId(), '>=', prefix), fs.where(fs.documentId(), '<', `${prefix}\uf8ff`)),
+          )
+          snap.forEach((d) => ids.push(d.id))
+        }
+        await fs.deleteDoc(idxDoc(u, pad)) // index first: other devices then see "record layer gone"
+        await this.deleteDocs(ids)
+      } catch (e) {
+        raise(e)
+      }
+    },
+  }
+
   const auth: CloudAuth = {
     async currentUser() {
       await fbAuth.authStateReady()
@@ -385,7 +563,7 @@ async function firebaseConnection(cfg: FirebaseConfig): Promise<Connection> {
       await authMod.signOut(fbAuth)
     },
   }
-  return { backend, auth }
+  return { backend, auth, records }
 }
 
 // ---------------------------------------------------------------- factory

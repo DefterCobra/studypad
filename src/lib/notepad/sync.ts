@@ -17,6 +17,11 @@
  *   server newer, local untouched   -> pull (local copy is saved as a backup first)
  *   local edited, server unchanged  -> push
  *   both changed                    -> conflict: the user picks a side
+ *
+ * V10.12 — Firebase can instead use per-note sync (sync-records.ts): one
+ * record per note / deck / quiz, split into content-hashed chunks, so an edit
+ * uploads only what changed. It is opt-in per pad; the snapshot above stays
+ * untouched and remains the default for every provider.
  */
 import { create } from 'zustand'
 import { STORAGE_KEY } from './constants'
@@ -34,11 +39,14 @@ import {
   type RemotePad,
   type SyncBackend,
 } from './sync-backends'
+import { EMPTY_BASE, syncRecordsOnce, type RecordBase, type RecordIO } from './sync-records'
 
 const REGISTRY_KEY = '_users'
 const SETTINGS_LS = 'studypad-sync-v1'
 const REMOVED_LS = 'studypad-sync-removed-v1'
-const BACKUP_NAME = `${STORAGE_KEY}-presync-backup`
+export const BACKUP_NAME = `${STORAGE_KEY}-presync-backup`
+/** V10.12 — per-note sync bookkeeping (what this device last agreed on), per user partition */
+const RECORD_BASE_NAME = 'studypad-recsync-v1'
 const PUSH_DEBOUNCE_MS = 2500
 
 export type SyncStatus = 'off' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict'
@@ -59,15 +67,17 @@ interface SyncState {
   lastSyncedAt: number | null
   /** both sides changed — waiting for the user's choice */
   conflict: { userId: string; remote: RemotePad } | null
+  /** V10.12 — Firebase per-note sync instead of the whole-pad snapshot */
+  records: boolean
   dialogOpen: boolean
   setDialogOpen: (open: boolean) => void
 }
 
-function loadSettings(): { enabled: boolean; config: CloudConfig } {
+function loadSettings(): { enabled: boolean; config: CloudConfig; records: boolean } {
   try {
     const raw = window.localStorage.getItem(SETTINGS_LS)
     if (raw) {
-      const p = JSON.parse(raw) as Partial<CloudConfig> & { enabled?: unknown; token?: unknown }
+      const p = JSON.parse(raw) as Partial<CloudConfig> & { enabled?: unknown; token?: unknown; records?: unknown }
       const config: CloudConfig = {
         provider: p.provider === 'server' || p.provider === 'firebase' || p.provider === 'supabase' ? p.provider : 'server',
         // pre-V9 settings stored just the server token
@@ -75,17 +85,17 @@ function loadSettings(): { enabled: boolean; config: CloudConfig } {
         supabase: { ...EMPTY_CONFIG.supabase, ...(p.supabase ?? {}) },
         firebase: { ...EMPTY_CONFIG.firebase, ...(p.firebase ?? {}) },
       }
-      return { enabled: p.enabled === true, config }
+      return { enabled: p.enabled === true, config, records: p.records === true }
     }
   } catch {
     // fall through
   }
-  return { enabled: false, config: EMPTY_CONFIG }
+  return { enabled: false, config: EMPTY_CONFIG, records: false }
 }
 
-function saveSettings(enabled: boolean, config: CloudConfig): void {
+function saveSettings(enabled: boolean, config: CloudConfig, records = useSyncStore.getState().records): void {
   try {
-    window.localStorage.setItem(SETTINGS_LS, JSON.stringify({ enabled, ...config }))
+    window.localStorage.setItem(SETTINGS_LS, JSON.stringify({ enabled, ...config, records }))
   } catch {
     // session-only
   }
@@ -101,6 +111,7 @@ export const useSyncStore = create<SyncState>()((set) => ({
   message: '',
   lastSyncedAt: null,
   conflict: null,
+  records: false,
   dialogOpen: false,
   setDialogOpen: (dialogOpen) => set({ dialogOpen }),
 }))
@@ -185,9 +196,9 @@ export async function probeAvailability(): Promise<boolean> {
 }
 
 export function initSyncSettings(): void {
-  const { enabled, config } = loadSettings()
+  const { enabled, config, records } = loadSettings()
   const on = enabled && isConfigured(config)
-  patch({ enabled: on, config, status: on ? 'idle' : 'off' })
+  patch({ enabled: on, config, records, status: on ? 'idle' : 'off' })
   if (on && config.provider !== 'server') void refreshAccount()
 }
 
@@ -277,6 +288,48 @@ export async function disconnect(): Promise<void> {
   patch({ enabled: false, account: null, status: 'off', message: '', conflict: null, lastSyncedAt: null, epoch: useSyncStore.getState().epoch + 1 })
 }
 
+// ---------- pre-sync backup (V10.12) ----------
+
+/** 'fresh' right after a pull wrote the backup; 'armed' once that sync finished;
+ *  the next good sync after that deletes it */
+const backupKey = (id: string) => `studypad-sync-backup-${id}`
+
+async function settleBackup(userId: string): Promise<void> {
+  const state = lsGet(backupKey(userId))
+  if (state === 'fresh') lsSet(backupKey(userId), 'armed')
+  else if (state === 'armed') await deletePresyncBackup(userId)
+}
+
+/** remove a user's pre-sync backup (also: Settings → Storage) */
+export async function deletePresyncBackup(userId: string = getActiveUserId()): Promise<void> {
+  lsSet(backupKey(userId), null)
+  try {
+    await writePersistedFor(userId, '', BACKUP_NAME)
+  } catch {
+    // nothing stored
+  }
+}
+
+/** size in characters of the pre-sync backup, 0 when there is none */
+export async function presyncBackupSize(userId: string = getActiveUserId()): Promise<number> {
+  return (await readPersistedFor(userId, BACKUP_NAME))?.length ?? 0
+}
+
+/** put the pre-sync backup back as the live pad (Settings → Storage) */
+export async function restorePresyncBackup(userId: string = getActiveUserId()): Promise<boolean> {
+  const raw = await readPersistedFor(userId, BACKUP_NAME)
+  if (!raw) return false
+  applying = true
+  try {
+    await writePersistedFor(userId, raw)
+    await useNotepadStore.persist.rehydrate()
+  } finally {
+    applying = false
+  }
+  // the restored pad is a local edit now: the next sync uploads it (or flags a conflict)
+  return true
+}
+
 // ---------- pad sync ----------
 
 /** set while a pulled copy is being loaded into the store */
@@ -289,7 +342,10 @@ async function applyRemote(userId: string, remote: RemotePad): Promise<void> {
   // never overwrite someone else's open workspace
   if (userId !== getActiveUserId()) return
   const previous = await readPersistedFor(userId)
-  if (previous) await writePersistedFor(userId, previous, BACKUP_NAME) // safety net for pulls
+  if (previous) {
+    await writePersistedFor(userId, previous, BACKUP_NAME) // safety net for pulls — one per user, overwritten
+    lsSet(backupKey(userId), 'fresh')
+  }
   applying = true
   try {
     await writePersistedFor(userId, remote.data)
@@ -327,11 +383,22 @@ async function pushPad(userId: string, baseRev: number): Promise<void> {
  * "nothing stored locally" reliably mean "this device has never seen this pad".
  */
 function reconcile(userId: string, initial: boolean): Promise<void> {
+  if (recordsActive()) return reconcileRecords(userId, initial)
   return enqueue(async () => {
     const s = useSyncStore.getState()
-    if (!s.enabled || s.conflict) return
+    if (!s.enabled || s.conflict || recordsActive()) return
     patch({ status: 'syncing', message: '' })
     try {
+      // V10.12: another device moved this pad to per-note sync — follow it
+      // instead of pushing a snapshot nobody reads any more
+      if (initial && s.config.provider === 'firebase') {
+        const rb = (await openConnection(s.config)).records
+        if (rb && (await rb.getIndex(userId))) {
+          saveSettings(true, s.config, true)
+          patch({ records: true, status: 'idle', message: 'Switched to per-note sync (used by another device).', epoch: s.epoch + 1 })
+          return
+        }
+      }
       const remote = await getRemote(userId)
       const raw = await readPersistedFor(userId)
       const hash = raw != null ? hashOf(raw) : null
@@ -351,11 +418,127 @@ function reconcile(userId: string, initial: boolean): Promise<void> {
         return
       }
       if (useSyncStore.getState().status === 'conflict') return
+      await settleBackup(userId)
       patch({ status: 'synced', lastSyncedAt: Date.now(), message: '' })
     } catch (e) {
       fail(e)
     }
   })
+}
+
+// ---------- per-note sync (V10.12, Firebase) ----------
+
+/** per-note sync is switched on and the provider supports it */
+export function recordsActive(): boolean {
+  const s = useSyncStore.getState()
+  return s.enabled && s.records && s.config.provider === 'firebase'
+}
+
+function newId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+async function loadRecordBase(userId: string): Promise<RecordBase> {
+  try {
+    const raw = await readPersistedFor(userId, RECORD_BASE_NAME)
+    const b = raw ? (JSON.parse(raw) as RecordBase) : null
+    return b && typeof b.records === 'object' ? { structure: b.structure ?? null, records: { ...b.records } } : { ...EMPTY_BASE, records: {} }
+  } catch {
+    return { ...EMPTY_BASE, records: {} }
+  }
+}
+
+function reconcileRecords(userId: string, initial: boolean): Promise<void> {
+  return enqueue(async () => {
+    const s = useSyncStore.getState()
+    if (!s.enabled || !recordsActive()) return
+    // only the open workspace's pad lives in the store
+    if (userId !== getActiveUserId()) return
+    if (userId !== GUEST_USER_ID && !useUsersStore.getState().users.some((u) => u.id === userId)) return
+    patch({ status: 'syncing', message: '' })
+    try {
+      const rb = (await openConnection(s.config)).records
+      if (!rb) throw new Error('Per-note sync needs Firebase.')
+      const io: RecordIO = {
+        getData: () => {
+          const st = useNotepadStore.getState()
+          return { subjects: st.subjects, chapters: st.chapters, notes: st.notes, flashcards: st.flashcards, quizzes: st.quizzes }
+        },
+        setData: (d) => {
+          applying = true
+          try {
+            useNotepadStore.getState().replaceData(d)
+          } finally {
+            applying = false
+          }
+        },
+        loadBase: () => loadRecordBase(userId),
+        saveBase: (b) => writePersistedFor(userId, JSON.stringify(b), RECORD_BASE_NAME),
+        pristine: initial && !hasStoredData(),
+        newId,
+      }
+      const res = await syncRecordsOnce(rb, userId, io)
+      if (res.kind === 'cloud-dropped') {
+        // another device switched per-note sync off: go back to the snapshot
+        await writePersistedFor(userId, '', RECORD_BASE_NAME)
+        saveSettings(true, s.config, false)
+        patch({ records: false, status: 'idle', message: 'Per-note sync was switched off on another device.', epoch: useSyncStore.getState().epoch + 1 })
+        return
+      }
+      patch({
+        status: 'synced',
+        lastSyncedAt: Date.now(),
+        message: res.conflicts
+          ? `${res.conflicts} item${res.conflicts === 1 ? '' : 's'} changed on two devices — the older version was kept as a “conflict copy”.`
+          : '',
+      })
+    } catch (e) {
+      fail(e)
+    }
+  })
+}
+
+/**
+ * Switch per-note sync on or off for the active user's pad (Firebase only).
+ * On: the snapshot is synced first, so both layers start from the same pad.
+ * Off: everything is synced as records first, then the record layer is
+ * removed from the cloud and the snapshot takes over again (other devices
+ * notice the missing index and follow).
+ */
+export async function setRecordMode(on: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
+  const s = useSyncStore.getState()
+  if (!s.enabled || s.config.provider !== 'firebase') return { ok: false, message: 'Per-note sync needs a Firebase connection.' }
+  if (s.records === on) return { ok: true }
+  const userId = getActiveUserId()
+  if (on) {
+    await reconcile(userId, false)
+    const after = useSyncStore.getState()
+    if (after.conflict || after.status === 'error' || after.status === 'offline') {
+      return { ok: false, message: 'Sync the pad first — resolve the conflict or reconnect, then try again.' }
+    }
+    await writePersistedFor(userId, '', RECORD_BASE_NAME)
+    saveSettings(true, s.config, true)
+    patch({ records: true, epoch: after.epoch + 1 })
+    await reconcileRecords(userId, false)
+    const done = useSyncStore.getState()
+    return done.status === 'synced' ? { ok: true } : { ok: false, message: done.message || 'First per-note upload failed — it will retry.' }
+  }
+  await reconcileRecords(userId, false)
+  const after = useSyncStore.getState()
+  if (after.status !== 'synced') return { ok: false, message: 'Could not sync every note first — check the connection and try again.' }
+  try {
+    const rb = (await openConnection(s.config)).records
+    await rb?.dropAll(userId)
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : 'Could not remove the per-note copy.' }
+  }
+  await writePersistedFor(userId, '', RECORD_BASE_NAME)
+  saveSettings(true, s.config, false)
+  patch({ records: false, epoch: useSyncStore.getState().epoch + 1 })
+  await reconcile(userId, false) // the snapshot catches up with everything edited meanwhile
+  return { ok: true }
 }
 
 /** resolve a conflict: take the server's copy, or overwrite it with this device's */
@@ -371,6 +554,7 @@ export function resolveConflict(choice: 'server' | 'device'): Promise<void> {
         await pushPad(conflict.userId, conflict.remote.rev)
       }
       if (useSyncStore.getState().status === 'conflict') return
+      await settleBackup(conflict.userId)
       patch({ status: 'synced', lastSyncedAt: Date.now(), message: '' })
     } catch (e) {
       fail(e)
@@ -395,6 +579,10 @@ export function startPadSync(userId: string): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null
   const pending = () => {
     timer = null
+    if (recordsActive()) {
+      void reconcileRecords(userId, false)
+      return
+    }
     void enqueue(async () => {
       const s = useSyncStore.getState()
       if (!s.enabled || s.conflict) return
@@ -404,6 +592,7 @@ export function startPadSync(userId: string): () => void {
       try {
         await pushPad(userId, getRev(userId))
         if (useSyncStore.getState().status === 'conflict') return
+        await settleBackup(userId)
         patch({ status: 'synced', lastSyncedAt: Date.now(), message: '' })
       } catch (e) {
         fail(e)
@@ -538,6 +727,9 @@ export function startRegistrySync(): () => void {
         lsSet(revKey(id), null)
         lsSet(hashKey(id), null)
         void backend().then((b) => b.del(id)).catch(() => {})
+        void openConnection(useSyncStore.getState().config)
+          .then((c) => c.records?.dropAll(id))
+          .catch(() => {})
       }
     }
     if (timer) clearTimeout(timer)
