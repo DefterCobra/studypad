@@ -307,7 +307,8 @@ async function firebaseConnection(cfg: FirebaseConfig): Promise<Connection> {
   )
   fbPrevApp = { delete: () => deleteApp(app) }
   const fbAuth = authMod.getAuth(app)
-  const db = fs.getFirestore(app)
+  // backstop: an optional field left `undefined` is dropped instead of failing the whole write
+  const db = fs.initializeFirestore(app, { ignoreUndefinedProperties: true })
 
   const raise = (e: unknown): never => {
     const code = (e as { code?: string }).code ?? ''

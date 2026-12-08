@@ -232,9 +232,10 @@ export function buildRecords(d: PadData): Map<string, LocalRecord> {
         u: n.updatedAt,
         t: n.title,
         x: plainExcerpt(n.content),
-        p: n.pinned || undefined,
-        r: n.revise || undefined,
-        o: n.order,
+        // optional flags are left out when unset — Firestore rejects `undefined` values
+        ...(n.pinned ? { p: true } : {}),
+        ...(n.revise ? { r: true } : {}),
+        ...(n.order !== undefined ? { o: n.order } : {}),
         cr: n.createdAt,
       },
     })
