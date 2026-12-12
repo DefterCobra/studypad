@@ -4,11 +4,21 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Brush,
   Check,
+  Circle,
+  Diamond,
   Eraser,
   ImagePlus,
+  Magnet,
+  Minus,
+  MoveUpRight,
+  PaintBucket,
+  Pencil,
   RotateCcw,
+  Square,
   Trash2,
+  Triangle,
   Undo2,
+  type LucideIcon,
 } from 'lucide-react'
 import {
   Dialog,
@@ -22,6 +32,12 @@ import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { cn } from '@/lib/utils'
 import { processDataUrl } from '@/lib/notepad/image'
+import {
+  FILLABLE,
+  drawShape,
+  type Pt,
+  type ShapeTool,
+} from '@/lib/notepad/whiteboard-shapes'
 
 /** fixed backing-store resolution — enough for crisp printing, any display size */
 const CANVAS_W = 1600
@@ -37,6 +53,19 @@ const BRUSH_COLORS = [
   '#7c3aed', // violet
   '#db2777', // pink
 ] as const
+
+type Tool = 'pen' | ShapeTool
+
+/** the shapes toolbar — right side on desktop, bottom on phones */
+const TOOLS: { id: Tool; label: string; icon: LucideIcon }[] = [
+  { id: 'pen', label: 'Pen (freehand)', icon: Pencil },
+  { id: 'line', label: 'Line', icon: Minus },
+  { id: 'arrow', label: 'Arrow', icon: MoveUpRight },
+  { id: 'rect', label: 'Rectangle', icon: Square },
+  { id: 'ellipse', label: 'Ellipse', icon: Circle },
+  { id: 'triangle', label: 'Triangle', icon: Triangle },
+  { id: 'diamond', label: 'Diamond', icon: Diamond },
+]
 
 interface WhiteboardProps {
   open: boolean
@@ -61,11 +90,21 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   const [erasing, setErasing] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
   const [inserting, setInserting] = useState(false)
+  const [tool, setTool] = useState<Tool>('pen')
+  const [fillShape, setFillShape] = useState(false)
+  // straight lines / perfect squares & circles (Shift does the same on a keyboard)
+  const [snap, setSnap] = useState(false)
 
   // mutable drawing state (kept out of React to avoid re-renders mid-stroke)
   const drawingRef = useRef(false)
   const lastPtRef = useRef<{ x: number; y: number } | null>(null)
   const undoSnapRef = useRef<string | null>(null)
+  // shape drag: where it started, the board before the drag, the latest point
+  const shapeStartRef = useRef<Pt | null>(null)
+  const shapeBaseRef = useRef<ImageData | null>(null)
+  const shapeEndRef = useRef<{ pt: Pt; constrain: boolean } | null>(null)
+  const shapeMovedRef = useRef(false)
+  const shapeRafRef = useRef(0)
 
   // ----- canvas setup / reset whenever the board opens -----
   // Radix mounts the portal content one commit after `open` flips, so retry
@@ -140,6 +179,15 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     const ctx = canvasRef.current?.getContext('2d')
     if (!ctx) return
     e.currentTarget.setPointerCapture(e.pointerId)
+    // shapes: remember where the drag began and the untouched board; the undo
+    // snapshot waits for the first move so a plain click changes nothing
+    if (tool !== 'pen' && !erasing) {
+      drawingRef.current = true
+      shapeStartRef.current = canvasPoint(e)
+      shapeBaseRef.current = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H)
+      shapeMovedRef.current = false
+      return
+    }
     snapshot() // remember the pre-stroke state for the one-step undo
     drawingRef.current = true
     const pt = canvasPoint(e)
@@ -155,8 +203,30 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     ctx.stroke()
   }
 
+  /** redraw the board from before the drag, then the shape up to the latest point */
+  const paintShape = () => {
+    shapeRafRef.current = 0
+    const ctx = canvasRef.current?.getContext('2d')
+    const base = shapeBaseRef.current
+    const start = shapeStartRef.current
+    const end = shapeEndRef.current
+    if (!ctx || !base || !start || !end || tool === 'pen') return
+    ctx.putImageData(base, 0, 0)
+    drawShape(ctx, tool, start, end.pt, { color, width, fill: fillShape }, end.constrain)
+  }
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return
+    if (shapeStartRef.current) {
+      if (!shapeMovedRef.current) {
+        shapeMovedRef.current = true
+        snapshot() // first real movement — now the one-step undo has something to undo
+      }
+      shapeEndRef.current = { pt: canvasPoint(e), constrain: snap || e.shiftKey }
+      // at most one repaint per frame — each one restores a full board image
+      if (!shapeRafRef.current) shapeRafRef.current = requestAnimationFrame(paintShape)
+      return
+    }
     const ctx = canvasRef.current?.getContext('2d')
     const last = lastPtRef.current
     if (!ctx || !last) return
@@ -173,6 +243,15 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   }
 
   const handlePointerUp = () => {
+    if (shapeStartRef.current) {
+      // paint the final point now rather than waiting for the next frame
+      if (shapeRafRef.current) cancelAnimationFrame(shapeRafRef.current)
+      if (shapeMovedRef.current) paintShape()
+      shapeStartRef.current = null
+      shapeBaseRef.current = null
+      shapeEndRef.current = null
+      shapeRafRef.current = 0
+    }
     drawingRef.current = false
     lastPtRef.current = null
   }
@@ -331,7 +410,10 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
               variant={erasing ? 'default' : 'outline'}
               size="sm"
               className="h-8 gap-1.5 px-2.5"
-              onClick={() => setErasing((v) => !v)}
+              onClick={() => {
+                setErasing((v) => !v)
+                setTool('pen') // the eraser is freehand
+              }}
               aria-pressed={erasing}
               title="Eraser (draws in white)"
             >
@@ -355,25 +437,87 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
           </div>
         </div>
 
-        {/* Drawing surface */}
-        <div className="grid min-h-0 flex-1 place-items-center overflow-auto bg-muted/50 p-3">
-          <canvas
-            ref={canvasRef}
-            width={CANVAS_W}
-            height={CANVAS_H}
-            className="whiteboard-canvas max-h-full max-w-full rounded-md shadow-sm"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onContextMenu={(e) => e.preventDefault()}
-            aria-label="Whiteboard drawing area"
-          />
+        {/* Drawing surface + shapes toolbar (right on desktop, bottom on phones) */}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div className="grid min-h-0 flex-1 place-items-center overflow-auto bg-muted/50 p-3">
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_W}
+              height={CANVAS_H}
+              className="whiteboard-canvas max-h-full max-w-full rounded-md shadow-sm"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-label="Whiteboard drawing area"
+            />
+          </div>
+
+          <div
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-t bg-muted/30 px-3 py-2 lg:w-[3.75rem] lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden lg:border-l lg:border-t-0 lg:px-2 lg:py-3"
+            role="toolbar"
+            aria-label="Shapes"
+            aria-orientation="vertical"
+            data-testid="whiteboard-shapes"
+          >
+            {TOOLS.map(({ id, label, icon: Icon }) => {
+              const active = tool === id && !erasing
+              return (
+                <Button
+                  key={id}
+                  type="button"
+                  variant={active ? 'default' : 'ghost'}
+                  size="icon"
+                  className="h-9 w-9 shrink-0"
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={active}
+                  data-testid={`whiteboard-tool-${id}`}
+                  onClick={() => {
+                    setTool(id)
+                    setErasing(false)
+                  }}
+                >
+                  <Icon className="h-4 w-4" />
+                </Button>
+              )
+            })}
+            <span className="mx-1 h-6 w-px shrink-0 bg-border lg:mx-0 lg:my-1 lg:h-px lg:w-6" aria-hidden />
+            <Button
+              type="button"
+              variant={fillShape ? 'default' : 'ghost'}
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              title="Fill shapes with the brush colour"
+              aria-label="Fill shapes"
+              aria-pressed={fillShape}
+              disabled={!FILLABLE.has(tool) || erasing}
+              data-testid="whiteboard-fill"
+              onClick={() => setFillShape((v) => !v)}
+            >
+              <PaintBucket className="h-4 w-4" />
+            </Button>
+            <Button
+              type="button"
+              variant={snap ? 'default' : 'ghost'}
+              size="icon"
+              className="h-9 w-9 shrink-0"
+              title="Snap — straight lines, perfect squares and circles (Shift does the same)"
+              aria-label="Snap"
+              aria-pressed={snap}
+              disabled={tool === 'pen' || erasing}
+              data-testid="whiteboard-snap"
+              onClick={() => setSnap((v) => !v)}
+            >
+              <Magnet className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
 
         <DialogFooter className="border-t px-5 py-3">
           <p className="mr-auto hidden text-xs text-muted-foreground sm:block">
-            Tip — draw diagrams, label structures, or import a picture and annotate it.
+            Tip — pick a shape, drag to draw it; hold Shift (or turn on Snap) for straight lines and perfect squares or circles.
           </p>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
