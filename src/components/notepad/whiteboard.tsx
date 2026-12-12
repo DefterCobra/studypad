@@ -17,7 +17,9 @@ import {
   Square,
   Trash2,
   Triangle,
+  Type,
   Undo2,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import {
@@ -54,11 +56,30 @@ const BRUSH_COLORS = [
   '#db2777', // pink
 ] as const
 
-type Tool = 'pen' | ShapeTool
+type Tool = 'pen' | 'text' | ShapeTool
+
+/** text tool — size follows the width slider, drawn in the brush colour */
+const TEXT_FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+const TEXT_LINE = 1.25
+const textSize = (brushWidth: number) => 12 + brushWidth * 3
+
+/** a text box being typed: where it will land on the board, and where it is on screen */
+interface TextEdit {
+  id: number
+  /** board position (canvas pixels) of the text's top-left corner */
+  x: number
+  y: number
+  /** the same spot inside the drawing surface (CSS pixels) and the board's display scale */
+  left: number
+  top: number
+  scale: number
+  value: string
+}
 
 /** the shapes toolbar — right side on desktop, bottom on phones */
 const TOOLS: { id: Tool; label: string; icon: LucideIcon }[] = [
   { id: 'pen', label: 'Pen (freehand)', icon: Pencil },
+  { id: 'text', label: 'Text — tap the board, type, tap ✓', icon: Type },
   { id: 'line', label: 'Line', icon: Minus },
   { id: 'arrow', label: 'Arrow', icon: MoveUpRight },
   { id: 'rect', label: 'Rectangle', icon: Square },
@@ -94,6 +115,12 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   const [fillShape, setFillShape] = useState(false)
   // straight lines / perfect squares & circles (Shift does the same on a keyboard)
   const [snap, setSnap] = useState(false)
+  // text tool: the box being typed. The ref mirrors it so a commit (blur,
+  // Insert) always sees the latest value without waiting for a render.
+  const [textEdit, setTextEdit] = useState<TextEdit | null>(null)
+  const textRef = useRef<TextEdit | null>(null)
+  const textIdRef = useRef(0)
+  const surfaceRef = useRef<HTMLDivElement>(null)
 
   // mutable drawing state (kept out of React to avoid re-renders mid-stroke)
   const drawingRef = useRef(false)
@@ -161,7 +188,33 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     setCanUndo(false) // single-step undo — the snapshot is spent
   }
 
-  const canvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const setEdit = (next: TextEdit | null) => {
+    textRef.current = next
+    setTextEdit(next)
+  }
+
+  /** draw the text being typed onto the board and close the box (id = only if it is still that box) */
+  const commitText = (id?: number) => {
+    const t = textRef.current
+    if (!t || (id !== undefined && t.id !== id)) return
+    setEdit(null)
+    const ctx = canvasRef.current?.getContext('2d')
+    if (!ctx || !t.value.trim()) return
+    snapshot() // one-step undo removes the whole text
+    const size = textSize(width)
+    ctx.save()
+    ctx.font = `${size}px ${TEXT_FONT}`
+    ctx.fillStyle = color
+    ctx.textBaseline = 'top'
+    // the on-screen box centres each glyph row in a 1.25-high line
+    const nudge = (size * (TEXT_LINE - 1)) / 2
+    t.value.split('\n').forEach((line, i) => {
+      ctx.fillText(line, t.x, t.y + nudge + i * size * TEXT_LINE)
+    })
+    ctx.restore()
+  }
+
+  const canvasPoint = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current
     if (!canvas) return { x: 0, y: 0 }
     const rect = canvas.getBoundingClientRect()
@@ -178,6 +231,9 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const ctx = canvasRef.current?.getContext('2d')
     if (!ctx) return
+    // text is placed on click (below) — a pointerdown here would lose the
+    // focus fight with the browser's own mousedown focus change
+    if (tool === 'text' && !erasing) return
     e.currentTarget.setPointerCapture(e.pointerId)
     // shapes: remember where the drag began and the untouched board; the undo
     // snapshot waits for the first move so a plain click changes nothing
@@ -210,7 +266,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     const base = shapeBaseRef.current
     const start = shapeStartRef.current
     const end = shapeEndRef.current
-    if (!ctx || !base || !start || !end || tool === 'pen') return
+    if (!ctx || !base || !start || !end || tool === 'pen' || tool === 'text') return
     ctx.putImageData(base, 0, 0)
     drawShape(ctx, tool, start, end.pt, { color, width, fill: fillShape }, end.constrain)
   }
@@ -256,9 +312,31 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     lastPtRef.current = null
   }
 
+  /** text tool: a tap on the board opens a text box there (finishing any box already open) */
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tool !== 'text' || erasing) return
+    const canvas = canvasRef.current
+    const surface = surfaceRef.current
+    if (!canvas || !surface) return
+    commitText()
+    const rect = canvas.getBoundingClientRect()
+    const box = surface.getBoundingClientRect()
+    const pt = canvasPoint(e)
+    setEdit({
+      id: ++textIdRef.current,
+      x: pt.x,
+      y: pt.y,
+      left: e.clientX - box.left + surface.scrollLeft,
+      top: e.clientY - box.top + surface.scrollTop,
+      scale: rect.width / CANVAS_W,
+      value: '',
+    })
+  }
+
   // ----- toolbar actions -----
 
   const clearBoard = () => {
+    setEdit(null)
     const ctx = canvasRef.current?.getContext('2d')
     if (!ctx) return
     snapshot()
@@ -281,6 +359,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   }
 
   const handleInsert = () => {
+    commitText() // text still being typed goes onto the board first
     const canvas = canvasRef.current
     if (!canvas) return
     setInserting(true)
@@ -295,7 +374,13 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   // ----- render -----
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setEdit(null) // closing abandons a half-typed text box
+        onOpenChange(next)
+      }}
+    >
       <DialogContent className="flex h-[88dvh] w-[calc(100vw-1.5rem)] max-w-5xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="flex-row items-center justify-between space-y-0 border-b px-5 py-3">
           <div className="space-y-0.5">
@@ -398,7 +483,8 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
               step={1}
               onValueChange={(v) => setWidth(v[0] ?? 6)}
               className="flex-1"
-              aria-label="Brush width"
+              aria-label="Brush width (also the text size)"
+              title="Brush width — also sets the text size"
             />
             <span className="w-7 text-right text-xs tabular-nums text-muted-foreground">
               {width}px
@@ -439,7 +525,10 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
 
         {/* Drawing surface + shapes toolbar (right on desktop, bottom on phones) */}
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          <div className="grid min-h-0 flex-1 place-items-center overflow-auto bg-muted/50 p-3">
+          <div
+            ref={surfaceRef}
+            className="relative grid min-h-0 flex-1 place-items-center overflow-auto bg-muted/50 p-3"
+          >
             <canvas
               ref={canvasRef}
               width={CANVAS_W}
@@ -449,9 +538,21 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
+              onClick={handleCanvasClick}
               onContextMenu={(e) => e.preventDefault()}
+              style={tool === 'text' && !erasing ? { cursor: 'text' } : undefined}
               aria-label="Whiteboard drawing area"
             />
+            {open && textEdit && (
+              <TextBox
+                edit={textEdit}
+                color={color}
+                fontPx={textSize(width) * textEdit.scale}
+                onChange={(value) => setEdit({ ...textEdit, value })}
+                onCommit={() => commitText(textEdit.id)}
+                onCancel={() => setEdit(null)}
+              />
+            )}
           </div>
 
           <div
@@ -506,7 +607,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
               title="Snap — straight lines, perfect squares and circles (Shift does the same)"
               aria-label="Snap"
               aria-pressed={snap}
-              disabled={tool === 'pen' || erasing}
+              disabled={tool === 'pen' || tool === 'text' || erasing}
               data-testid="whiteboard-snap"
               onClick={() => setSnap((v) => !v)}
             >
@@ -517,7 +618,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
 
         <DialogFooter className="border-t px-5 py-3">
           <p className="mr-auto hidden text-xs text-muted-foreground sm:block">
-            Tip — pick a shape, drag to draw it; hold Shift (or turn on Snap) for straight lines and perfect squares or circles.
+            Tip — pick a shape and drag; hold Shift (or turn on Snap) for straight lines and perfect squares or circles. Text: tap the board, type, tap ✓.
           </p>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -557,4 +658,65 @@ function drawContain(ctx: CanvasRenderingContext2D, img: HTMLImageElement) {
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H)
   ctx.drawImage(img, (CANVAS_W - w) / 2, (CANVAS_H - h) / 2, w, h)
+}
+
+/**
+ * The text tool's typing box, laid over the board at the tapped spot. It grows
+ * with what is typed (the hidden span sizes the grid cell) and matches the
+ * font, size and colour that will be drawn. Tapping elsewhere finishes it.
+ */
+function TextBox({
+  edit,
+  color,
+  fontPx,
+  onChange,
+  onCommit,
+  onCancel,
+}: {
+  edit: TextEdit
+  color: string
+  fontPx: number
+  onChange: (value: string) => void
+  onCommit: () => void
+  onCancel: () => void
+}) {
+  const textStyle: React.CSSProperties = {
+    gridArea: '1 / 1',
+    font: `${fontPx}px/${TEXT_LINE} ${TEXT_FONT}`,
+    color,
+    margin: 0,
+    padding: 0,
+    border: 0,
+  }
+  // a trailing newline needs a visible last line or the box would clip it
+  const mirror = edit.value === '' ? ' ' : edit.value.endsWith('\n') ? `${edit.value} ` : edit.value
+  return (
+    <div className="absolute z-10" style={{ left: edit.left, top: edit.top }} data-testid="whiteboard-text-box">
+      <div className="inline-grid" style={{ minWidth: `${fontPx * 4}px` }}>
+        <span aria-hidden className="invisible whitespace-pre" style={textStyle}>
+          {mirror}
+        </span>
+        <textarea
+          autoFocus
+          wrap="off"
+          rows={1}
+          value={edit.value}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={onCommit}
+          aria-label="Text to add to the whiteboard"
+          className="resize-none overflow-hidden whitespace-pre bg-transparent outline-dashed outline-1 outline-offset-2 outline-muted-foreground/70"
+          style={{ ...textStyle, width: '100%', height: '100%' }}
+        />
+      </div>
+      {/* pointerdown is prevented so tapping these doesn't blur (= commit) the box first */}
+      <div className="mt-2 flex gap-1" onPointerDown={(e) => e.preventDefault()}>
+        <Button type="button" size="icon" className="h-7 w-7" onClick={onCommit} aria-label="Add text" title="Add text">
+          <Check className="h-4 w-4" />
+        </Button>
+        <Button type="button" size="icon" variant="outline" className="h-7 w-7" onClick={onCancel} aria-label="Discard text" title="Discard">
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  )
 }
