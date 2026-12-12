@@ -34,6 +34,7 @@ import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { cn } from '@/lib/utils'
 import { processDataUrl } from '@/lib/notepad/image'
+import { loadDraft, saveDraft } from '@/lib/notepad/whiteboard-draft'
 import {
   FILLABLE,
   drawShape,
@@ -140,6 +141,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     if (!open) return
     let raf = 0
     let frames = 0
+    let cancelled = false
     const tryInit = () => {
       const canvas = canvasRef.current
       if (!canvas) {
@@ -154,13 +156,29 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
       undoSnapRef.current = null
 
       if (initialImage) {
+        // annotating a specific image starts from that image, and leaves the saved draft alone
         const img = new Image()
         img.onload = () => drawContain(ctx, img)
         img.src = initialImage
+      } else {
+        // pick up where the last drawing left off (cleared only by the Clear button)
+        void loadDraft().then((url) => {
+          if (!url || cancelled) return
+          const img = new Image()
+          img.onload = () => {
+            // already drawing? the opaque draft would wipe those strokes
+            if (cancelled || undoSnapRef.current) return
+            ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H)
+          }
+          img.src = url
+        })
       }
     }
     tryInit()
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+    }
   }, [open, initialImage])
 
   // ----- helpers -----
@@ -191,6 +209,13 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
   const setEdit = (next: TextEdit | null) => {
     textRef.current = next
     setTextEdit(next)
+  }
+
+  /** keep what is on the board for next time (not while annotating a specific image) */
+  const persistDraft = () => {
+    const canvas = canvasRef.current
+    if (!canvas || initialImage) return
+    saveDraft(canvas.toDataURL('image/png'))
   }
 
   /** draw the text being typed onto the board and close the box (id = only if it is still that box) */
@@ -342,6 +367,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     snapshot()
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H)
+    if (!initialImage) saveDraft(null) // the one way to throw the drawing away
   }
 
   const handleImportFile = (file: File) => {
@@ -360,6 +386,7 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
 
   const handleInsert = () => {
     commitText() // text still being typed goes onto the board first
+    persistDraft() // inserting doesn't clear the board — only Clear does
     const canvas = canvasRef.current
     if (!canvas) return
     setInserting(true)
@@ -377,7 +404,11 @@ export function Whiteboard({ open, onOpenChange, onInsert, initialImage }: White
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) setEdit(null) // closing abandons a half-typed text box
+        if (!next) {
+          commitText() // a half-typed text box is finished, not lost
+          persistDraft() // closing keeps the drawing for next time
+          setEdit(null)
+        }
         onOpenChange(next)
       }}
     >
