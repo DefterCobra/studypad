@@ -10,7 +10,13 @@ import { useState } from 'react'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
-export type FontId = 'default' | 'literata' | 'lora' | 'merriweather' | 'source-serif'
+export type FontId =
+  | 'default'
+  | 'literata'
+  | 'lora'
+  | 'merriweather'
+  | 'source-serif'
+  | 'kanit'
 export type NoteSizeId = 'sm' | 'md' | 'lg' | 'xl'
 export type TabMode = 'single' | 'multi'
 
@@ -62,6 +68,12 @@ export const FONT_OPTIONS: FontOption[] = [
     label: 'Source Serif',
     cssVar: '--font-source-serif',
     hint: 'Clear print-inspired serif',
+  },
+  {
+    id: 'kanit',
+    label: 'Kanit',
+    cssVar: '--font-kanit',
+    hint: 'Crisp geometric sans with loopless Thai roots',
   },
 ]
 

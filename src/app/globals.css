@@ -109,6 +109,9 @@ html[data-app-font='merriweather'] body {
 html[data-app-font='source-serif'] body {
   font-family: var(--font-source-serif), Georgia, serif;
 }
+html[data-app-font='kanit'] body {
+  font-family: var(--font-kanit), ui-sans-serif, sans-serif;
+}
 
 html[data-note-size='sm'] {
   --note-font-size: 13.5px;

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import {
   Geist,
   Geist_Mono,
+  Kanit,
   Literata,
   Lora,
   Merriweather,
@@ -51,6 +52,14 @@ const sourceSerif = Source_Serif_4({
   display: "swap",
 });
 
+const kanit = Kanit({
+  variable: "--font-kanit",
+  subsets: ["latin"],
+  weight: ["100", "200", "300", "400", "500", "600", "700", "800", "900"],
+  style: ["normal", "italic"],
+  display: "swap",
+});
+
 export const metadata: Metadata = {
   title: "StudyPad — Notepad for Studies",
   description:
@@ -77,6 +86,7 @@ const fontVars = [
   lora.variable,
   merriweather.variable,
   sourceSerif.variable,
+  kanit.variable,
 ].join(" ");
 
 export default function RootLayout({
